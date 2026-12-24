@@ -4,6 +4,10 @@ import { createClient } from "@/lib/supabase/server";
 import SignOutButton from "@/components/sign-out-button";
 import type { Business } from "@/lib/types";
 
+// The dashboard verifies the user server-side on every request — never
+// serve it from a static prerender.
+export const dynamic = "force-dynamic";
+
 export default async function DashboardPage() {
   if (!isSupabaseConfigured) {
     return (

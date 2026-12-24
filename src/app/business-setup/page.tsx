@@ -9,6 +9,7 @@ import {
   CURRENCIES,
   type Business,
 } from "@/lib/types";
+import SignOutButton from "@/components/sign-out-button";
 
 export default function BusinessSetupPage() {
   const router = useRouter();
@@ -120,6 +121,9 @@ export default function BusinessSetupPage() {
   return (
     <main className="flex min-h-screen items-center justify-center p-6">
       <div className="w-full max-w-md">
+        <div className="mb-2 flex items-center justify-end">
+          <SignOutButton />
+        </div>
         <div className="mb-6 text-center">
           <h1 className="text-2xl font-bold tracking-tight">
             {existing ? "Edit your business" : "Set up your business"}

@@ -2,6 +2,9 @@ import { redirect } from "next/navigation";
 import { isSupabaseConfigured } from "@/lib/supabase/env";
 import { createClient } from "@/lib/supabase/server";
 
+// The entry point routes by the caller's session, so render per request.
+export const dynamic = "force-dynamic";
+
 /**
  * Entry point: send logged-in users to the dashboard,
  * everyone else to the login page.
