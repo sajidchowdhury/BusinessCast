@@ -1,0 +1,74 @@
+# BusinessCast — Festival Sales Planner
+
+> Festival sales and import planner for a Bangladesh business that buys from
+> China. Upload monthly sales and order lists, forecast demand per festival
+> (Eid-ul-Fitr, Eid-ul-Azha, Durga Puja), and work backwards from each
+> festival to order dates, shipment dates and investment needs.
+
+Built step by step with Claude Code following the build guide.
+
+## Status
+
+| Step | Feature | Status |
+|------|---------|--------|
+| 0 | Specification (docs/SPEC.md) | Draft written, Q&A pending |
+| 1 | Login + business setup + RLS | Done (this commit) |
+| 2 | Excel import (sales + order list) | Not started |
+| 3 | Products and dashboard | Not started |
+| 4 | Calendars and settings | Not started |
+| 5 | Forecast | Not started |
+| 6 | Order and money timeline | Not started |
+| 7 | Marketing panel | Not started |
+| 8 | AI assistant | Not started |
+| 9 | Launch | Not started |
+
+## Quick start
+
+```bash
+git clone https://github.com/sajidchowdhury/BusinessCast.git
+cd BusinessCast
+npm install
+cp .env.example .env.local   # then fill in your Supabase URL + anon key
+npm run dev
+```
+
+Open http://localhost:3000. Full setup instructions (creating the Supabase
+project and running the SQL) are in **docs/SUPABASE_SETUP.md**.
+
+## Test that user data is isolated
+
+1. Open the app in a normal browser window, create account A, complete the
+   business setup form.
+2. Open a private/incognito window, create account B, complete its business
+   setup.
+3. Sign out of B, sign in as A: A still sees only A's business. This works
+   because `businesses` has row-level security (`owner_id = auth.uid()`).
+
+## Structure
+
+```
+BusinessCast/
+├── CLAUDE.md                     # rules Claude Code reads every session
+├── docs/
+│   ├── SPEC.md                   # one short section per feature
+│   ├── PROGRESS.md               # current status (max 10 lines)
+│   └── SUPABASE_SETUP.md         # exact Supabase console steps
+├── supabase/migrations/          # SQL with RLS, run in Supabase SQL editor
+├── src/
+│   ├── app/
+│   │   ├── login/                # sign in + create account
+│   │   ├── business-setup/       # name, category, currency, supplier countries
+│   │   ├── dashboard/            # shows the business, next steps
+│   │   └── auth/callback/        # email confirmation code exchange
+│   ├── components/               # small shared UI pieces
+│   ├── lib/supabase/             # browser/server clients + env checks
+│   └── middleware.ts             # session refresh + route protection
+└── data/                         # your Excel files - gitignored, never uploaded
+```
+
+## Rules baked into this project
+
+- All totals, forecasts and dates are plain code, never AI.
+- Every table has owner scoping and row-level security.
+- Holidays, lead times and percentages will be editable settings.
+- Your `data/` folder is gitignored; sales files never go to GitHub.
