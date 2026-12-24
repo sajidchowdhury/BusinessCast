@@ -2,11 +2,32 @@ import { redirect } from "next/navigation";
 import { isSupabaseConfigured } from "@/lib/supabase/env";
 import { createClient } from "@/lib/supabase/server";
 import SignOutButton from "@/components/sign-out-button";
+import AnimatedNumber from "@/components/dashboard/animated-number";
+import ImportHistory, { type ImportRecord } from "@/components/dashboard/import-history";
+import DashboardClient from "@/components/dashboard/dashboard-client";
 import type { Business } from "@/lib/types";
 
-// The dashboard verifies the user server-side on every request — never
-// serve it from a static prerender.
+// Totals are summed in code on every request — never serve from a cache.
 export const dynamic = "force-dynamic";
+
+async function sumColumn(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  table: string,
+): Promise<number> {
+  let total = 0;
+  let from = 0;
+  for (;;) {
+    const { data, error } = await supabase
+      .from(table)
+      .select("qty")
+      .range(from, from + 4999);
+    if (error) return total;
+    for (const row of data ?? []) total += Number(row.qty) || 0;
+    if (!data || data.length < 5000) break;
+    from += 5000;
+  }
+  return total;
+}
 
 export default async function DashboardPage() {
   if (!isSupabaseConfigured) {
@@ -37,78 +58,74 @@ export default async function DashboardPage() {
     .select("*")
     .eq("owner_id", user.id)
     .maybeSingle();
-
-  if (!business) {
-    // No business profile yet: finish onboarding first.
-    redirect("/business-setup");
-  }
-
+  if (!business) redirect("/business-setup");
   const b = business as Business;
 
+  // Everything the dashboard shows is computed by code from stored rows.
+  const [{ data: imports }, { count: productCount }, salesTotal, ordersTotal, { count: orderRowCount }] =
+    await Promise.all([
+      supabase
+        .from("imports")
+        .select("id,kind,file_name,sheets,rows_ok,rows_skipped,total_units,created_at,undone_at")
+        .order("created_at", { ascending: false })
+        .limit(50),
+      supabase.from("products").select("id", { count: "exact", head: true }),
+      sumColumn(supabase, "sales_rows"),
+      sumColumn(supabase, "order_rows"),
+      supabase.from("order_rows").select("id", { count: "exact", head: true }),
+    ]);
+
+  const importRecords = (imports ?? []) as ImportRecord[];
+  const hasData = importRecords.some((r) => !r.undone_at);
+
   return (
-    <main className="mx-auto max-w-3xl p-6">
+    <main className="mx-auto max-w-3xl p-4 sm:p-6">
       <header className="flex items-center justify-between py-4">
         <div>
-          <h1 className="text-2xl font-bold tracking-tight">
-            {b.name}
-          </h1>
+          <h1 className="text-2xl font-bold tracking-tight">{b.name}</h1>
           <p className="text-sm text-slate-600">
-            Dashboard · signed in as {user.email}
+            Import hub · signed in as {user.email}
           </p>
         </div>
         <SignOutButton />
       </header>
 
-      <section className="mt-4 grid gap-4 sm:grid-cols-3">
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-            Category
-          </p>
-          <p className="mt-1 text-lg font-semibold">{b.category}</p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-            Currency
-          </p>
-          <p className="mt-1 text-lg font-semibold">{b.currency}</p>
-        </div>
-        <div className="rounded-xl border border-slate-200 bg-white p-4 shadow-sm">
-          <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-            Suppliers
-          </p>
-          <p className="mt-1 text-lg font-semibold">
-            {(b.supplier_countries ?? []).join(", ") || "—"}
-          </p>
-        </div>
-      </section>
+      {hasData && (
+        <section className="mt-2 grid gap-3 sm:grid-cols-3">
+          <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-4 text-center shadow-sm">
+            <p className="text-xs font-medium uppercase tracking-wide text-teal-700">
+              Units sold (24 months)
+            </p>
+            <AnimatedNumber value={salesTotal} className="mt-1 block text-3xl font-extrabold text-teal-700" />
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4 text-center shadow-sm">
+            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
+              Products
+            </p>
+            <AnimatedNumber value={productCount ?? 0} className="mt-1 block text-3xl font-extrabold" />
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4 text-center shadow-sm">
+            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
+              Order-list units
+            </p>
+            <AnimatedNumber value={ordersTotal} className="mt-1 block text-3xl font-extrabold" />
+            {orderRowCount ? (
+              <p className="mt-0.5 text-[11px] text-slate-400">
+                {orderRowCount.toLocaleString()} rows
+              </p>
+            ) : null}
+          </div>
+        </section>
+      )}
 
-      <section className="mt-6 rounded-xl border border-slate-200 bg-white p-6 shadow-sm">
-        <h2 className="text-lg font-semibold">What is next</h2>
-        <ol className="mt-3 space-y-2 text-sm text-slate-600">
-          <li>
-            <span className="font-medium text-slate-900">Step 2.</span> Excel
-            import: monthly sales + yearly order list, with a preview before
-            saving and a screen to link order products to sales codes.
-          </li>
-          <li>
-            <span className="font-medium text-slate-900">Step 3.</span> Products
-            and dashboard: 24-month sales charts, ABC ranking, cost price.
-          </li>
-          <li>
-            <span className="font-medium text-slate-900">Step 4.</span>{" "}
-            Bangladesh and China holiday calendars + editable lead-time
-            settings.
-          </li>
-          <li>
-            <span className="font-medium text-slate-900">Step 5.</span>{" "}
-            Festival forecast with error ranges and confidence labels.
-          </li>
-        </ol>
-        <p className="mt-4 text-xs text-slate-500">
-          Progress is tracked in <code>docs/PROGRESS.md</code>. Specs live in{" "}
-          <code>docs/SPEC.md</code>.
-        </p>
-      </section>
+      <DashboardClient hasData={hasData} />
+
+      <ImportHistory imports={importRecords} />
+
+      <p className="mt-6 text-center text-xs text-slate-400">
+        Step 2 of the build guide · Excel import with preview, validation and undo ·
+        totals are always computed by code
+      </p>
     </main>
   );
 }

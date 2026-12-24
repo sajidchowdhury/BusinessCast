@@ -1,0 +1,667 @@
+"use client";
+
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { useRouter } from "next/navigation";
+import { createClient } from "@/lib/supabase/client";
+import AnimatedNumber from "./animated-number";
+import {
+  type SheetParse,
+  columnLetter,
+  combineOrders,
+  parseOrdersWorkbook,
+  readWorkbook,
+  saveOrdersImport,
+  saveSalesImport,
+  sha256Hex,
+  sheetAOA,
+} from "./import-save";
+import {
+  type MonthKey,
+  type ParsedOrderProduct,
+  type ParsedSales,
+  sumMonths,
+} from "@/lib/import/core";
+import { parseSalesSheet } from "@/lib/import/sales-parser";
+import { findDuplicateGroups } from "@/lib/import/duplicates";
+
+type Phase = "pick" | "parsing" | "mapping" | "preview" | "saving" | "done" | "error";
+
+interface Props {
+  kind: "sales" | "orders";
+  open: boolean;
+  onClose: () => void;
+}
+
+interface Progress {
+  rows: number;
+  totalRows: number;
+  units: number;
+  totalUnits: number;
+  products: number;
+  totalProducts: number;
+}
+
+export default function ImportWizard({ kind, open, onClose }: Props) {
+  const router = useRouter();
+  const [phase, setPhase] = useState<Phase>("pick");
+  const [error, setError] = useState<string | null>(null);
+  const [fileName, setFileName] = useState("");
+  const [fileHash, setFileHash] = useState("");
+  const [sheetParses, setSheetParses] = useState<SheetParse[]>([]);
+  const [selectedSheets, setSelectedSheets] = useState<Set<string>>(new Set());
+  const [salesRaw, setSalesRaw] = useState<{ wb: ExcelWb; sheet: string } | null>(null);
+  const [nameCol, setNameCol] = useState(1);
+  const [codeCol, setCodeCol] = useState(0);
+  const [skipped, setSkipped] = useState<Set<number>>(new Set());
+  const [progress, setProgress] = useState<Progress>({
+    rows: 0, totalRows: 0, units: 0, totalUnits: 0, products: 0, totalProducts: 0,
+  });
+  const [result, setResult] = useState<{ units: number; rows: number; created: number } | null>(null);
+  const [dupWarning, setDupWarning] = useState<string | null>(null);
+  const fileInput = useRef<HTMLInputElement>(null);
+  const isSales = kind === "sales";
+
+  const reset = useCallback(() => {
+    setPhase("pick");
+    setError(null);
+    setFileName("");
+    setFileHash("");
+    setSheetParses([]);
+    setSelectedSheets(new Set());
+    setSalesRaw(null);
+    setNameCol(1);
+    setCodeCol(0);
+    setSkipped(new Set());
+    setResult(null);
+    setDupWarning(null);
+    setProgress({ rows: 0, totalRows: 0, units: 0, totalUnits: 0, products: 0, totalProducts: 0 });
+  }, []);
+
+  useEffect(() => {
+    if (open) reset();
+  }, [open, reset]);
+
+  async function handleFile(file: File) {
+    setError(null);
+    setFileName(file.name);
+    setPhase("parsing");
+    try {
+      const buffer = await file.arrayBuffer();
+      const hash = await sha256Hex(buffer);
+      setFileHash(hash);
+      const wb = readWorkbook(buffer);
+
+      if (isSales) {
+        const sheet = wb.SheetNames[0];
+        setSalesRaw({ wb, sheet });
+        const parsed = parseSalesSheet(sheetAOA(wb, sheet), { nameCol, codeCol });
+        setSheetParses([{ name: sheet, sales: parsed }]);
+        setSelectedSheets(new Set([sheet]));
+      } else {
+        const parses = parseOrdersWorkbook(wb);
+        if (parses.length === 0) {
+          throw new Error("No readable sheets found — is this the yearly order list?");
+        }
+        setSheetParses(parses);
+        setSelectedSheets(new Set(parses.map((s) => s.name)));
+      }
+      setPhase("mapping");
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Could not read this file.");
+      setPhase("error");
+    }
+  }
+
+  // Re-parse the sales sheet when column mapping changes.
+  function reparseSales(nextNameCol: number, nextCodeCol: number) {
+    if (!salesRaw) return;
+    setNameCol(nextNameCol);
+    setCodeCol(nextCodeCol);
+    const parsed = parseSalesSheet(sheetAOA(salesRaw.wb, salesRaw.sheet), {
+      nameCol: nextNameCol,
+      codeCol: nextCodeCol,
+    });
+    setSheetParses([{ name: salesRaw.sheet, sales: parsed }]);
+  }
+
+  // Combined dataset for the chosen sheets.
+  const salesParsed: ParsedSales | null = useMemo(() => {
+    if (!isSales) return null;
+    return sheetParses[0]?.sales ?? null;
+  }, [isSales, sheetParses]);
+
+  const ordersCombined = useMemo(() => {
+    if (isSales) return null;
+    return combineOrders(sheetParses, selectedSheets);
+  }, [isSales, sheetParses, selectedSheets]);
+
+  const allProducts: Array<{ name: string; picNo: string | null }> = useMemo(() => {
+    if (isSales) return salesParsed?.products ?? [];
+    return ordersCombined?.products ?? [];
+  }, [isSales, salesParsed, ordersCombined]);
+
+  const invalidRows = isSales ? salesParsed?.invalid ?? [] : ordersCombined?.invalid ?? [];
+  const dupGroups = useMemo(() => findDuplicateGroups(allProducts), [allProducts]);
+  const dupIndices = useMemo(
+    () => new Set(dupGroups.flatMap((g) => g.indices)),
+    [dupGroups],
+  );
+
+  const grandTotal = isSales
+    ? salesParsed?.grandTotal ?? 0
+    : ordersCombined
+      ? ordersCombined.totals.projected + ordersCombined.totals.order + ordersCombined.totals.will_receive
+      : 0;
+  const grandTotalFromFile = salesParsed?.grandTotalFromFile ?? null;
+  const totalsMatch =
+    grandTotalFromFile === null ? null : grandTotalFromFile === grandTotal;
+
+  function toggleSkip(index: number) {
+    setSkipped((prev) => {
+      const next = new Set(prev);
+      if (next.has(index)) next.delete(index);
+      else next.add(index);
+      return next;
+    });
+  }
+
+  async function confirmSave() {
+    setError(null);
+    setPhase("saving");
+    setProgress({ rows: 0, totalRows: 0, units: 0, totalUnits: grandTotal, products: 0, totalProducts: allProducts.length - skipped.size });
+    try {
+      const supabase = createClient();
+      const { data: { user } } = await supabase.auth.getUser();
+      if (!user) throw new Error("Your session expired — sign in and try again.");
+
+      const onProgress = (p: Partial<Progress>) =>
+        setProgress((prev) => ({ ...prev, ...p }));
+
+      const res = isSales && salesParsed
+        ? await saveSalesImport({
+            supabase,
+            ownerId: user.id,
+            parsed: salesParsed,
+            skipped,
+            fileHash,
+            fileName,
+            onProgress,
+          })
+        : ordersCombined
+          ? await saveOrdersImport({
+              supabase,
+              ownerId: user.id,
+              combined: ordersCombined,
+              skipped,
+              fileHash,
+              fileName,
+              onProgress,
+            })
+          : null;
+      if (!res) throw new Error("Nothing to save.");
+      setResult({ units: res.totalUnits, rows: res.rows, created: res.productsCreated });
+      setPhase("done");
+      router.refresh();
+    } catch (err) {
+      setError(err instanceof Error ? err.message : "Saving failed.");
+      setPhase("error");
+    }
+  }
+
+  if (!open) return null;
+
+  const sampleProducts = allProducts.slice(0, 10);
+
+  return (
+    <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 backdrop-blur-sm sm:p-8">
+      <div className="animate-rise-in mx-auto w-full max-w-3xl rounded-2xl border border-slate-200 bg-white shadow-xl">
+        <header className="flex items-center justify-between border-b border-slate-100 px-6 py-4">
+          <div>
+            <h2 className="text-lg font-bold tracking-tight">
+              {isSales ? "Import sales file" : "Import order list"}
+            </h2>
+            <p className="text-xs text-slate-500">{fileName || "Step-by-step import"}</p>
+          </div>
+          <button
+            type="button"
+            onClick={onClose}
+            disabled={phase === "saving"}
+            className="rounded-lg px-3 py-1.5 text-sm text-slate-500 hover:bg-slate-100 disabled:opacity-40"
+          >
+            Close
+          </button>
+        </header>
+
+        <div className="space-y-5 px-6 py-5">
+          {error && (
+            <p className="rounded-lg bg-red-50 p-3 text-sm text-red-700">{error}</p>
+          )}
+
+          {/* Step 1: pick a file */}
+          {phase === "pick" && (
+            <div>
+              <p className="text-sm text-slate-600">
+                {isSales
+                  ? "Upload the month-wise sales file (totalsalemonthwise.xls)."
+                  : "Upload the yearly order list (Updated_Yearly_Order_List_-_with_CP.xlsx)."}
+              </p>
+              <button
+                type="button"
+                onClick={() => fileInput.current?.click()}
+                className="mt-3 w-full rounded-xl border-2 border-dashed border-teal-300 bg-teal-50/50 px-4 py-10 text-center text-sm font-medium text-teal-800 hover:border-teal-400 hover:bg-teal-50"
+              >
+                Choose an {isSales ? ".xls" : ".xlsx"} file
+                <span className="mt-1 block text-xs font-normal text-slate-500">
+                  Parsed on your device. Only validated data goes to the server.
+                </span>
+              </button>
+              <input
+                ref={fileInput}
+                type="file"
+                accept={isSales ? ".xls,.xlsx" : ".xlsx,.xls"}
+                className="hidden"
+                onChange={(e) => {
+                  const f = e.target.files?.[0];
+                  if (f) void handleFile(f);
+                }}
+              />
+            </div>
+          )}
+
+          {phase === "parsing" && (
+            <p className="py-8 text-center text-sm text-slate-500">Reading file...</p>
+          )}
+
+          {/* Step 2: mapping */}
+          {phase === "mapping" && isSales && salesParsed && (
+            <div className="space-y-4">
+              <h3 className="text-sm font-semibold">Check the detected columns</h3>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <label className="block text-sm">
+                  <span className="font-medium text-slate-700">Product name column</span>
+                  <select
+                    value={nameCol}
+                    onChange={(e) => reparseSales(Number(e.target.value), codeCol)}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    {(salesParsed.months.length >= 0 ? [0, 1, 2, 3, 4] : []).map((c) => (
+                      <option key={c} value={c}>Column {columnLetter(c)}</option>
+                    ))}
+                  </select>
+                </label>
+                <label className="block text-sm">
+                  <span className="font-medium text-slate-700">Product code column</span>
+                  <select
+                    value={codeCol}
+                    onChange={(e) => reparseSales(nameCol, Number(e.target.value))}
+                    className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
+                  >
+                    {[0, 1, 2, 3, 4].map((c) => (
+                      <option key={c} value={c}>Column {columnLetter(c)}</option>
+                    ))}
+                  </select>
+                </label>
+              </div>
+              <p className="text-sm text-slate-600">
+                Detected <strong>{salesParsed.months.length}</strong> month columns
+                {" "}({salesParsed.months[0]?.label} → {salesParsed.months[salesParsed.months.length - 1]?.label}),
+                {" "}<strong>{salesParsed.products.length}</strong> products.
+              </p>
+              <MappingIssues parsed={salesParsed} />
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  onClick={() => setPhase("preview")}
+                  className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+                >
+                  Continue to preview
+                </button>
+              </div>
+            </div>
+          )}
+
+          {phase === "mapping" && !isSales && sheetParses.length > 0 && (
+            <div className="space-y-4">
+              <h3 className="text-sm font-semibold">Choose the sheets to import</h3>
+              <div className="space-y-2">
+                {sheetParses.map((sp) => {
+                  const p = sp.orders!;
+                  const checked = selectedSheets.has(sp.name);
+                  return (
+                    <label
+                      key={sp.name}
+                      className={`flex cursor-pointer items-center justify-between rounded-lg border p-3 text-sm ${
+                        checked ? "border-teal-300 bg-teal-50/50" : "border-slate-200"
+                      }`}
+                    >
+                      <span className="flex items-center gap-2">
+                        <input
+                          type="checkbox"
+                          checked={checked}
+                          onChange={() => {
+                            const next = new Set(selectedSheets);
+                            if (checked) next.delete(sp.name);
+                            else next.add(sp.name);
+                            setSelectedSheets(next);
+                          }}
+                          className="h-4 w-4 accent-teal-700"
+                        />
+                        <span className="font-medium">{sp.name}</span>
+                      </span>
+                      <span className="text-xs text-slate-500">
+                        {p.products.length} products · {p.months.length} months
+                      </span>
+                    </label>
+                  );
+                })}
+              </div>
+              {ordersCombined && (
+                <p className="text-sm text-slate-600">
+                  {ordersCombined.products.length} products total ·{" "}
+                  {ordersCombined.months.length} months
+                  {" "}({ordersCombined.months[0]?.label} →{" "}
+                  {ordersCombined.months[ordersCombined.months.length - 1]?.label})
+                </p>
+              )}
+              <div className="flex justify-end">
+                <button
+                  type="button"
+                  disabled={selectedSheets.size === 0}
+                  onClick={() => setPhase("preview")}
+                  className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+                >
+                  Continue to preview
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Step 3: preview */}
+          {phase === "preview" && (
+            <div className="space-y-5">
+              {dupWarning && (
+                <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{dupWarning}</p>
+              )}
+
+              {/* Live totals */}
+              <div className="grid gap-3 sm:grid-cols-3">
+                <PreviewCard label="Products" value={allProducts.length - skipped.size} />
+                <PreviewCard
+                  label="Month rows"
+                  value={isSales
+                    ? Object.values(salesParsed?.products ?? []).reduce((t, p) => t + Object.keys(p.months).length, 0)
+                    : ordersCombined?.products.reduce(
+                        (t, p) => t + Object.values(p.kinds).reduce((u, m) => u + Object.keys(m ?? {}).length, 0), 0) ?? 0}
+                />
+                <PreviewCard label="Total units" value={grandTotal} highlight />
+              </div>
+
+              {isSales && grandTotalFromFile !== null && (
+                <div
+                  className={`rounded-lg p-3 text-sm ${
+                    totalsMatch
+                      ? "bg-teal-50 text-teal-800"
+                      : "bg-amber-50 text-amber-800"
+                  }`}
+                >
+                  Sanity check — the file&apos;s own Total column says{" "}
+                  <strong>{grandTotalFromFile.toLocaleString()}</strong>; the app
+                  computed <strong>{grandTotal.toLocaleString()}</strong> from the
+                  month cells.{" "}
+                  {totalsMatch
+                    ? "They match."
+                    : "They differ — check the invalid rows below before saving."}
+                </div>
+              )}
+
+              {!isSales && ordersCombined && (
+                <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
+                  <PreviewCard label="Projected" value={ordersCombined.totals.projected} />
+                  <PreviewCard label="Ordered" value={ordersCombined.totals.order} />
+                  <PreviewCard label="Will receive" value={ordersCombined.totals.will_receive} />
+                  <PreviewCard label="Actual stock" value={ordersCombined.totals.actual} />
+                </div>
+              )}
+
+              {/* Invalid rows — never silently skipped */}
+              {invalidRows.length > 0 && (
+                <div>
+                  <h3 className="text-sm font-semibold text-red-700">
+                    {invalidRows.length} row{invalidRows.length === 1 ? "" : "s"} with problems
+                    (not saved)
+                  </h3>
+                  <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto rounded-lg border border-red-100 bg-red-50/60 p-2 text-xs text-red-700">
+                    {invalidRows.map((row, i) => (
+                      <li key={i}>
+                        <span className="font-medium">{row.location}:</span> {row.reason}
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Duplicates — user decides */}
+              {dupGroups.length > 0 && (
+                <div>
+                  <h3 className="text-sm font-semibold text-amber-700">
+                    Possible duplicates — you decide
+                  </h3>
+                  <p className="text-xs text-slate-500">
+                    Untick a product to leave it out of this import.
+                  </p>
+                  <ul className="mt-2 max-h-40 space-y-1 overflow-y-auto rounded-lg border border-amber-100 bg-amber-50/60 p-2 text-xs">
+                    {dupGroups.map((g) => (
+                      <li key={g.key}>
+                        <p className="font-medium text-amber-800">{g.reason}</p>
+                        <ul className="mt-1 space-y-0.5 pl-3">
+                          {g.indices.map((idx) => {
+                            const p = allProducts[idx];
+                            return (
+                              <li key={idx} className="flex items-center gap-2">
+                                <input
+                                  type="checkbox"
+                                  checked={!skipped.has(idx)}
+                                  onChange={() => toggleSkip(idx)}
+                                  className="h-3.5 w-3.5 accent-teal-700"
+                                />
+                                <span className={skipped.has(idx) ? "text-slate-400 line-through" : ""}>
+                                  {p.picNo ? `${p.picNo} · ` : ""}
+                                  {p.name}
+                                  {" · "}
+                                  {isSales
+                                    ? `${sumMonths((p as unknown as { months: Partial<Record<MonthKey, number>> }).months).toLocaleString()} units`
+                                    : `${(p as unknown as ParsedOrderProduct).category}`}
+                                </span>
+                              </li>
+                            );
+                          })}
+                        </ul>
+                      </li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
+              {/* Structural rows skipped (headers, titles) */}
+              {(salesParsed?.structuralSkipped ?? 0) + (ordersCombined?.structuralSkipped ?? 0) > 0 && (
+                <p className="text-xs text-slate-500">
+                  {(salesParsed?.structuralSkipped ?? 0) + (ordersCombined?.structuralSkipped ?? 0)}{" "}
+                  structural rows (headers, section titles, the grand-total row) were
+                  ignored — they contain no product data.
+                </p>
+              )}
+
+              {/* Sample rows, max 10 (project rule) */}
+              {sampleProducts.length > 0 && (
+                <div>
+                  <h3 className="text-sm font-semibold">
+                    First {sampleProducts.length} of {allProducts.length} products
+                  </h3>
+                  <div className="mt-2 overflow-x-auto rounded-lg border border-slate-200">
+                    <table className="w-full text-left text-xs">
+                      <thead className="bg-slate-50 text-slate-500">
+                        <tr>
+                          <th className="px-2 py-1.5">Pic</th>
+                          <th className="px-2 py-1.5">Name</th>
+                          {isSales && <th className="px-2 py-1.5">Code</th>}
+                          <th className="px-2 py-1.5 text-right">Units</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {sampleProducts.map((p, i) => (
+                          <tr key={i} className="border-t border-slate-100">
+                            <td className="px-2 py-1.5">{p.picNo ?? "—"}</td>
+                            <td className="px-2 py-1.5">{p.name}</td>
+                            {isSales && (
+                              <td className="px-2 py-1.5">
+                                {(p as unknown as { code?: string | null }).code ?? "—"}
+                              </td>
+                            )}
+                            <td className="px-2 py-1.5 text-right">
+                              {isSales
+                                ? sumMonths((p as unknown as { months: Partial<Record<MonthKey, number>> }).months).toLocaleString()
+                                : Object.values((p as unknown as { kinds: Record<string, Partial<Record<MonthKey, number>>> }).kinds)
+                                    .reduce((t, m) => t + sumMonths(m ?? {}), 0)
+                                    .toLocaleString()}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+                </div>
+              )}
+
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setPhase("mapping")}
+                  className="rounded-lg border border-slate-300 px-4 py-2 text-sm font-medium text-slate-600 hover:bg-slate-50"
+                >
+                  Back
+                </button>
+                <button
+                  type="button"
+                  onClick={confirmSave}
+                  className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
+                >
+                  Save {allProducts.length - skipped.size} products
+                </button>
+              </div>
+            </div>
+          )}
+
+          {/* Step 4: saving with live animation */}
+          {phase === "saving" && (
+            <div className="space-y-4 py-4">
+              <div className="flex items-center justify-between text-sm font-medium">
+                <span>Saving to your database...</span>
+                <span className="tabular-nums text-slate-500">
+                  {progress.rows.toLocaleString()} / {progress.totalRows.toLocaleString()} rows
+                </span>
+              </div>
+              <div className="h-3 overflow-hidden rounded-full bg-slate-100">
+                <div
+                  className="h-full rounded-full bg-gradient-to-r from-teal-600 to-emerald-500 transition-all duration-300"
+                  style={{
+                    width: `${progress.totalRows ? Math.round((progress.rows / progress.totalRows) * 100) : 8}%`,
+                  }}
+                >
+                  <div className="animate-shimmer h-full w-full" />
+                </div>
+              </div>
+              <div className="grid grid-cols-3 gap-3 text-center">
+                <div className="rounded-lg bg-slate-50 p-3">
+                  <p className="text-xs text-slate-500">Products</p>
+                  <p className="text-lg font-bold tabular-nums">
+                    {progress.products}/{progress.totalProducts}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-slate-50 p-3">
+                  <p className="text-xs text-slate-500">Rows</p>
+                  <p className="text-lg font-bold tabular-nums">
+                    {progress.rows}/{progress.totalRows}
+                  </p>
+                </div>
+                <div className="rounded-lg bg-slate-50 p-3">
+                  <p className="text-xs text-slate-500">Units saved</p>
+                  <p className="text-lg font-bold tabular-nums text-teal-700">
+                    {progress.units.toLocaleString()}
+                  </p>
+                </div>
+              </div>
+            </div>
+          )}
+
+          {/* Step 5: done */}
+          {phase === "done" && result && (
+            <div className="py-4 text-center">
+              <div className="animate-pop-in mx-auto flex h-14 w-14 items-center justify-center rounded-full bg-teal-100 text-3xl">
+                ✓
+              </div>
+              <h3 className="mt-3 text-lg font-bold">Import complete</h3>
+              <p className="mt-1 text-sm text-slate-600">
+                <AnimatedNumber value={result.units} className="text-3xl font-extrabold text-teal-700" />
+                {" "}units across {result.rows.toLocaleString()} rows
+                {result.created > 0 ? ` · ${result.created} new products` : ""}
+              </p>
+              <button
+                type="button"
+                onClick={onClose}
+                className="mt-4 rounded-lg bg-teal-700 px-6 py-2.5 text-sm font-semibold text-white hover:bg-teal-800"
+              >
+                Back to dashboard
+              </button>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}
+
+type ExcelWb = ReturnType<typeof readWorkbook>;
+
+function PreviewCard({
+  label,
+  value,
+  highlight = false,
+}: {
+  label: string;
+  value: number;
+  highlight?: boolean;
+}) {
+  return (
+    <div
+      className={`rounded-xl border p-4 text-center ${
+        highlight ? "border-teal-200 bg-teal-50/60" : "border-slate-200 bg-white"
+      }`}
+    >
+      <p className="text-xs font-medium uppercase tracking-wide text-slate-500">{label}</p>
+      <AnimatedNumber
+        value={value}
+        className={`mt-1 block text-2xl font-bold ${highlight ? "text-teal-700" : ""}`}
+      />
+    </div>
+  );
+}
+
+function MappingIssues({
+  parsed,
+}: {
+  parsed: { invalid: { location: string; reason: string }[]; warnings: string[] };
+}) {
+  if (parsed.invalid.length === 0 && parsed.warnings.length === 0) return null;
+  return (
+    <div className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+      {parsed.invalid.length > 0 && (
+        <p className="font-medium">
+          {parsed.invalid.length} rows could not be read — details on the next step.
+        </p>
+      )}
+      {parsed.warnings.slice(0, 3).map((w, i) => (
+        <p key={i}>{w}</p>
+      ))}
+    </div>
+  );
+}
