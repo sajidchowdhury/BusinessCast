@@ -21,6 +21,11 @@ import {
   type ParsedSales,
   sumMonths,
 } from "@/lib/import/core";
+import {
+  sumOrderKinds,
+  sumOrdersTotal,
+  sumSalesProducts,
+} from "@/lib/import/plan";
 import { parseSalesSheet } from "@/lib/import/sales-parser";
 import { findDuplicateGroups } from "@/lib/import/duplicates";
 
@@ -57,8 +62,9 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
     rows: 0, totalRows: 0, units: 0, totalUnits: 0, products: 0, totalProducts: 0,
   });
   const [result, setResult] = useState<{ units: number; rows: number; created: number } | null>(null);
-  const [dupWarning, setDupWarning] = useState<string | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
+  // Guard against a double-click starting two saves before React re-renders.
+  const savingRef = useRef(false);
   const isSales = kind === "sales";
 
   const reset = useCallback(() => {
@@ -73,12 +79,13 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
     setCodeCol(0);
     setSkipped(new Set());
     setResult(null);
-    setDupWarning(null);
     setProgress({ rows: 0, totalRows: 0, units: 0, totalUnits: 0, products: 0, totalProducts: 0 });
   }, []);
 
+  // Reset while hidden, so the next open starts clean without flashing the
+  // previous import's "done" screen for a frame.
   useEffect(() => {
-    if (open) reset();
+    if (!open) reset();
   }, [open, reset]);
 
   async function handleFile(file: File) {
@@ -117,6 +124,9 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
     if (!salesRaw) return;
     setNameCol(nextNameCol);
     setCodeCol(nextCodeCol);
+    // Product indices change when the mapping changes, so old skip choices
+    // must not carry over to different products.
+    setSkipped(new Set());
     const parsed = parseSalesSheet(sheetAOA(salesRaw.wb, salesRaw.sheet), {
       nameCol: nextNameCol,
       codeCol: nextCodeCol,
@@ -142,19 +152,37 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
 
   const invalidRows = isSales ? salesParsed?.invalid ?? [] : ordersCombined?.invalid ?? [];
   const dupGroups = useMemo(() => findDuplicateGroups(allProducts), [allProducts]);
-  const dupIndices = useMemo(
-    () => new Set(dupGroups.flatMap((g) => g.indices)),
-    [dupGroups],
-  );
 
-  const grandTotal = isSales
+  // Products the user kept after the duplicate decision. Totals and the sample
+  // table describe exactly what will be saved, never the whole file.
+  const keptSales = useMemo(
+    () => (salesParsed ? salesParsed.products.filter((_, i) => !skipped.has(i)) : []),
+    [salesParsed, skipped],
+  );
+  const keptOrders = useMemo(
+    () => (ordersCombined ? ordersCombined.products.filter((_, i) => !skipped.has(i)) : []),
+    [ordersCombined, skipped],
+  );
+  const keptProducts = isSales ? keptSales : keptOrders;
+
+  // The file's full computed total, used only for the sanity cross-check.
+  const parsedTotal = isSales
     ? salesParsed?.grandTotal ?? 0
     : ordersCombined
-      ? ordersCombined.totals.projected + ordersCombined.totals.order + ordersCombined.totals.will_receive
+      ? sumOrdersTotal(ordersCombined.products)
       : 0;
+  // What this import will actually store.
+  const keptTotal = isSales ? sumSalesProducts(keptSales) : sumOrdersTotal(keptOrders);
+  const keptKinds = useMemo(() => sumOrderKinds(keptOrders), [keptOrders]);
+  const keptMonthRows = isSales
+    ? keptSales.reduce((t, p) => t + Object.keys(p.months).length, 0)
+    : keptOrders.reduce(
+        (t, p) => t + Object.values(p.kinds).reduce((u, m) => u + Object.keys(m ?? {}).length, 0),
+        0,
+      );
   const grandTotalFromFile = salesParsed?.grandTotalFromFile ?? null;
   const totalsMatch =
-    grandTotalFromFile === null ? null : grandTotalFromFile === grandTotal;
+    grandTotalFromFile === null ? null : grandTotalFromFile === parsedTotal;
 
   function toggleSkip(index: number) {
     setSkipped((prev) => {
@@ -166,11 +194,31 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
   }
 
   async function confirmSave() {
+    if (savingRef.current) return;
+    savingRef.current = true;
     setError(null);
-    setPhase("saving");
-    setProgress({ rows: 0, totalRows: 0, units: 0, totalUnits: grandTotal, products: 0, totalProducts: allProducts.length - skipped.size });
     try {
       const supabase = createClient();
+
+      // Warn before re-importing a file that is byte-for-byte identical to an
+      // earlier one. Replace-by-(product, month) keeps totals from doubling,
+      // but the user should know this is a repeat.
+      const { data: prior } = await supabase
+        .from("imports")
+        .select("file_name,created_at")
+        .eq("file_hash", fileHash)
+        .is("undone_at", null)
+        .limit(1);
+      if (prior && prior.length > 0) {
+        const when = new Date(prior[0].created_at).toLocaleString();
+        const ok = window.confirm(
+          `This exact file was already imported on ${when}.\n\nImporting it again replaces the same product-month rows, so totals will not double. Continue?`,
+        );
+        if (!ok) return;
+      }
+
+      setPhase("saving");
+      setProgress({ rows: 0, totalRows: 0, units: 0, totalUnits: keptTotal, products: 0, totalProducts: keptProducts.length });
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error("Your session expired — sign in and try again.");
 
@@ -185,6 +233,7 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
             skipped,
             fileHash,
             fileName,
+            sheetName: sheetParses[0]?.name,
             onProgress,
           })
         : ordersCombined
@@ -205,12 +254,14 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
     } catch (err) {
       setError(err instanceof Error ? err.message : "Saving failed.");
       setPhase("error");
+    } finally {
+      savingRef.current = false;
     }
   }
 
   if (!open) return null;
 
-  const sampleProducts = allProducts.slice(0, 10);
+  const sampleProducts = keptProducts.slice(0, 10);
 
   return (
     <div className="fixed inset-0 z-50 overflow-y-auto bg-slate-900/50 p-4 backdrop-blur-sm sm:p-8">
@@ -284,7 +335,7 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
                     onChange={(e) => reparseSales(Number(e.target.value), codeCol)}
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   >
-                    {(salesParsed.months.length >= 0 ? [0, 1, 2, 3, 4] : []).map((c) => (
+                    {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((c) => (
                       <option key={c} value={c}>Column {columnLetter(c)}</option>
                     ))}
                   </select>
@@ -296,7 +347,7 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
                     onChange={(e) => reparseSales(nameCol, Number(e.target.value))}
                     className="mt-1 w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm"
                   >
-                    {[0, 1, 2, 3, 4].map((c) => (
+                    {[0, 1, 2, 3, 4, 5, 6, 7, 8, 9].map((c) => (
                       <option key={c} value={c}>Column {columnLetter(c)}</option>
                     ))}
                   </select>
@@ -343,6 +394,8 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
                             if (checked) next.delete(sp.name);
                             else next.add(sp.name);
                             setSelectedSheets(next);
+                            // Sheet selection changes the product indices.
+                            setSkipped(new Set());
                           }}
                           className="h-4 w-4 accent-teal-700"
                         />
@@ -379,22 +432,20 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
           {/* Step 3: preview */}
           {phase === "preview" && (
             <div className="space-y-5">
-              {dupWarning && (
-                <p className="rounded-lg bg-amber-50 p-3 text-sm text-amber-800">{dupWarning}</p>
-              )}
-
-              {/* Live totals */}
+              {/* Live totals — these describe what will be saved */}
               <div className="grid gap-3 sm:grid-cols-3">
-                <PreviewCard label="Products" value={allProducts.length - skipped.size} />
-                <PreviewCard
-                  label="Month rows"
-                  value={isSales
-                    ? Object.values(salesParsed?.products ?? []).reduce((t, p) => t + Object.keys(p.months).length, 0)
-                    : ordersCombined?.products.reduce(
-                        (t, p) => t + Object.values(p.kinds).reduce((u, m) => u + Object.keys(m ?? {}).length, 0), 0) ?? 0}
-                />
-                <PreviewCard label="Total units" value={grandTotal} highlight />
+                <PreviewCard label="Products" value={keptProducts.length} />
+                <PreviewCard label="Month rows" value={keptMonthRows} />
+                <PreviewCard label="Total units" value={keptTotal} highlight />
               </div>
+
+              {skipped.size > 0 && (
+                <p className="rounded-lg bg-slate-50 p-2 text-xs text-slate-600">
+                  {skipped.size} product{skipped.size === 1 ? "" : "s"} unticked —{" "}
+                  {(parsedTotal - keptTotal).toLocaleString()} units excluded from this
+                  import. Existing data for those products is left untouched.
+                </p>
+              )}
 
               {isSales && grandTotalFromFile !== null && (
                 <div
@@ -406,7 +457,7 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
                 >
                   Sanity check — the file&apos;s own Total column says{" "}
                   <strong>{grandTotalFromFile.toLocaleString()}</strong>; the app
-                  computed <strong>{grandTotal.toLocaleString()}</strong> from the
+                  computed <strong>{parsedTotal.toLocaleString()}</strong> from the
                   month cells.{" "}
                   {totalsMatch
                     ? "They match."
@@ -416,10 +467,10 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
 
               {!isSales && ordersCombined && (
                 <div className="grid grid-cols-2 gap-3 sm:grid-cols-4">
-                  <PreviewCard label="Projected" value={ordersCombined.totals.projected} />
-                  <PreviewCard label="Ordered" value={ordersCombined.totals.order} />
-                  <PreviewCard label="Will receive" value={ordersCombined.totals.will_receive} />
-                  <PreviewCard label="Actual stock" value={ordersCombined.totals.actual} />
+                  <PreviewCard label="Projected" value={keptKinds.projected} />
+                  <PreviewCard label="Ordered" value={keptKinds.order} />
+                  <PreviewCard label="Will receive" value={keptKinds.will_receive} />
+                  <PreviewCard label="Actual stock" value={keptKinds.actual} />
                 </div>
               )}
 
@@ -495,7 +546,7 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
               {sampleProducts.length > 0 && (
                 <div>
                   <h3 className="text-sm font-semibold">
-                    First {sampleProducts.length} of {allProducts.length} products
+                    First {sampleProducts.length} of {keptProducts.length} products
                   </h3>
                   <div className="mt-2 overflow-x-auto rounded-lg border border-slate-200">
                     <table className="w-full text-left text-xs">
@@ -545,7 +596,7 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
                   onClick={confirmSave}
                   className="rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
                 >
-                  Save {allProducts.length - skipped.size} products
+                  Save {keptProducts.length} products
                 </button>
               </div>
             </div>

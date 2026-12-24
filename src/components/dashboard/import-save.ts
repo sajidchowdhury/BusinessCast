@@ -13,6 +13,13 @@ import {
 } from "@/lib/import/core";
 import { parseSalesSheet } from "@/lib/import/sales-parser";
 import { parseOrdersSheet } from "@/lib/import/order-parser";
+import {
+  type ExistingRowKey,
+  type NewRowKey,
+  replacedRowIds,
+  sumOrderKinds,
+  sumSalesProducts,
+} from "@/lib/import/plan";
 import * as XLSX from "xlsx";
 
 /** Shared plumbing for the import wizard: parsing, mapping, saving, undo. */
@@ -118,45 +125,66 @@ function chunks<T>(arr: T[], size: number): T[][] {
 type Supabase = ReturnType<typeof import("@/lib/supabase/client").createClient>;
 
 export async function fetchAllProducts(supabase: Supabase): Promise<ExistingProductLite[]> {
+  const PAGE = 1000;
+  const { count, error: countError } = await supabase
+    .from("products")
+    .select("id", { count: "exact", head: true });
+  if (countError) throw new Error(countError.message);
+  const expected = count ?? 0;
+
   const all: ExistingProductLite[] = [];
   let from = 0;
-  for (;;) {
+  while (from < expected) {
     const { data, error } = await supabase
       .from("products")
       .select("id,name,pic_no,code,source")
-      .range(from, from + 999);
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1);
     if (error) throw new Error(error.message);
+    const got = data?.length ?? 0;
+    if (got === 0) break;
     all.push(...(data ?? []));
-    if (!data || data.length < 1000) break;
-    from += 1000;
+    from += got;
   }
   return all;
 }
 
-/** Rows already stored for the covered months, for replace-by-(product,month). */
-async function fetchExistingRowKeys(
+/** Stored rows in the months this import covers, for replace-by-(product,month). */
+async function fetchExistingRows(
   supabase: Supabase,
   table: "sales_rows" | "order_rows",
   months: string[],
-): Promise<string[]> {
-  const ids: string[] = [];
-  const monthSet = new Set(months);
+): Promise<ExistingRowKey[]> {
+  const PAGE = 1000;
+  const { count, error: countError } = await supabase
+    .from(table)
+    .select("id", { count: "exact", head: true })
+    .in("month", months);
+  if (countError) throw new Error(countError.message);
+  const expected = count ?? 0;
+
+  const rows: ExistingRowKey[] = [];
   let from = 0;
-  for (;;) {
+  while (from < expected) {
     const { data, error } = await supabase
       .from(table)
-      .select("id,month")
+      .select("id,month,product_id")
       .in("month", months)
-      .range(from, from + 999);
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1);
     if (error) throw new Error(error.message);
+    const got = data?.length ?? 0;
+    if (got === 0) break;
     for (const row of data ?? []) {
-      const m = String(row.month).slice(0, 7);
-      if (monthSet.has(m)) ids.push(row.id);
+      rows.push({
+        id: row.id as string,
+        month: String(row.month),
+        product_id: row.product_id as string,
+      });
     }
-    if (!data || data.length < 1000) break;
-    from += 1000;
+    from += got;
   }
-  return ids;
+  return rows;
 }
 
 async function deleteByIdChunks(supabase: Supabase, table: string, ids: string[]) {
@@ -184,6 +212,7 @@ export interface SalesSaveInput {
   skipped: Set<number>;
   fileHash: string;
   fileName: string;
+  sheetName?: string;
   onProgress: (p: Partial<SaveProgress>) => void;
 }
 
@@ -196,8 +225,10 @@ export interface SaveResult {
 }
 
 export async function saveSalesImport(input: SalesSaveInput): Promise<SaveResult> {
-  const { supabase, ownerId, parsed, skipped, fileHash, fileName, onProgress } = input;
+  const { supabase, ownerId, parsed, skipped, fileHash, fileName, sheetName, onProgress } = input;
   const kept: ParsedSalesProduct[] = parsed.products.filter((_, i) => !skipped.has(i));
+  // Totals describe what is actually saved, so unticked products are excluded.
+  const keptTotal = sumSalesProducts(kept);
 
   // 1. Import record first, so every row can carry its import id.
   const { data: imp, error: impError } = await supabase
@@ -207,7 +238,7 @@ export async function saveSalesImport(input: SalesSaveInput): Promise<SaveResult
       kind: "sales",
       file_name: fileName,
       file_hash: fileHash,
-      sheets: "Sheet 1",
+      sheets: sheetName ?? "Sheet 1",
       rows_ok: 0,
       rows_skipped: parsed.invalid.length + skipped.size,
       total_units: 0,
@@ -218,7 +249,7 @@ export async function saveSalesImport(input: SalesSaveInput): Promise<SaveResult
   const importId = imp.id as string;
 
   try {
-    onProgress({ totalProducts: kept.length, products: 0, rows: 0, totalRows: 0, units: 0, totalUnits: parsed.grandTotal });
+    onProgress({ totalProducts: kept.length, products: 0, rows: 0, totalRows: 0, units: 0, totalUnits: keptTotal });
 
     // 2. Reuse existing products (by code / pic / name) or create new ones.
     const existing = await fetchAllProducts(supabase);
@@ -270,11 +301,16 @@ export async function saveSalesImport(input: SalesSaveInput): Promise<SaveResult
     }
     onProgress({ totalRows: rows.length });
 
-    // 4. Replace semantics: delete stored rows for the same (product, month)
-    //    before inserting, so re-uploading can never double the totals.
+    // 4. Replace semantics: delete only the stored rows with the same
+    //    (product, month) pair, so re-uploading can never double the totals
+    //    and other products' data is never touched.
     const coveredMonths = [...new Set(rows.map((r) => r.month as string))];
-    const staleIds = await fetchExistingRowKeys(supabase, "sales_rows", coveredMonths);
-    await deleteByIdChunks(supabase, "sales_rows", staleIds);
+    const storedRows = await fetchExistingRows(supabase, "sales_rows", coveredMonths);
+    await deleteByIdChunks(
+      supabase,
+      "sales_rows",
+      replacedRowIds(storedRows, rows as unknown as NewRowKey[]),
+    );
 
     // 5. Insert in visible chunks so the progress bar actually moves.
     let done = 0;
@@ -293,14 +329,14 @@ export async function saveSalesImport(input: SalesSaveInput): Promise<SaveResult
       .update({
         rows_ok: rows.length,
         rows_skipped: parsed.invalid.length + skipped.size,
-        total_units: parsed.grandTotal,
+        total_units: keptTotal,
       })
       .eq("id", importId);
     if (updError) throw new Error(updError.message);
 
     return {
       importId,
-      totalUnits: parsed.grandTotal,
+      totalUnits: keptTotal,
       rows: rows.length,
       productsCreated: created,
       skippedDuplicates: skipped.size,
@@ -324,7 +360,10 @@ export interface OrdersSaveInput {
 export async function saveOrdersImport(input: OrdersSaveInput): Promise<SaveResult> {
   const { supabase, ownerId, combined, skipped, fileHash, fileName, onProgress } = input;
   const kept = combined.products.filter((_, i) => !skipped.has(i));
-  const totalUnits = combined.totals.projected + combined.totals.order + combined.totals.will_receive;
+  // Totals describe what is actually saved, so unticked products are excluded.
+  const keptKinds = sumOrderKinds(kept);
+  const totalUnits =
+    keptKinds.projected + keptKinds.order + keptKinds.will_receive + keptKinds.actual;
 
   const { data: imp, error: impError } = await supabase
     .from("imports")
@@ -403,8 +442,12 @@ export async function saveOrdersImport(input: OrdersSaveInput): Promise<SaveResu
     onProgress({ totalRows: rows.length });
 
     const coveredMonths = [...new Set(rows.map((r) => r.month as string))];
-    const staleIds = await fetchExistingRowKeys(supabase, "order_rows", coveredMonths);
-    await deleteByIdChunks(supabase, "order_rows", staleIds);
+    const storedRows = await fetchExistingRows(supabase, "order_rows", coveredMonths);
+    await deleteByIdChunks(
+      supabase,
+      "order_rows",
+      replacedRowIds(storedRows, rows as unknown as NewRowKey[]),
+    );
 
     let done = 0;
     let units = 0;

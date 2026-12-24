@@ -87,6 +87,14 @@ describe.skipIf(!hasOrders)("real order file", () => {
     expect(totals.projected).toBeGreaterThan(0);
     expect(totals.order).toBeGreaterThan(0);
     expect(totals.will_receive).toBeGreaterThan(0);
+    // Exact totals from the real file — a regression in the parser would show
+    // up here as a changed number, not just a "greater than zero".
+    expect(totals).toEqual({
+      projected: 761670,
+      order: 345760,
+      will_receive: 442000,
+      actual: 0,
+    });
     // cross-check: totals equal the sum over product kinds
     const sum = all.reduce(
       (t, p) => t + sumMonths(p.kinds.projected ?? {}), 0,

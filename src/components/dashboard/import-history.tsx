@@ -24,15 +24,28 @@ export default function ImportHistory({ imports }: { imports: ImportRecord[] }) 
 
   async function undo(rec: ImportRecord) {
     const units = Number(rec.total_units).toLocaleString();
-    const ok = window.confirm(
-      `Undo import of "${rec.file_name}"?\n\nThis permanently deletes its ${rec.rows_ok} saved rows (${units} units). Other imports are not touched.`,
-    );
-    if (!ok) return;
     setBusyId(rec.id);
     setError(null);
     try {
       const supabase = createClient();
       const table = rec.kind === "sales" ? "sales_rows" : "order_rows";
+
+      // How many of this import's rows still exist? A later import may have
+      // replaced some of them, and the confirm text must not pretend otherwise.
+      const { count, error: countError } = await supabase
+        .from(table)
+        .select("id", { count: "exact", head: true })
+        .eq("import_id", rec.id);
+      if (countError) throw new Error(countError.message);
+      const remaining = count ?? 0;
+      const replaced = Math.max(0, rec.rows_ok - remaining);
+
+      const message =
+        replaced > 0
+          ? `Undo import of "${rec.file_name}"?\n\n${replaced} of its ${rec.rows_ok} rows were replaced by a later import. Undoing removes the remaining ${remaining} rows (${units} units); the replaced rows stay removed. Undo the later import first if you want them back.`
+          : `Undo import of "${rec.file_name}"?\n\nThis permanently deletes its ${remaining} saved rows (${units} units). Other imports are not touched.`;
+      if (!window.confirm(message)) return;
+
       const { error: delError } = await supabase
         .from(table)
         .delete()

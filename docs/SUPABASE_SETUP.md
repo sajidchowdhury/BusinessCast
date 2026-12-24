@@ -27,7 +27,7 @@ NEXT_PUBLIC_SUPABASE_ANON_KEY=eyJ...long-key...
 Never commit `.env.local` (it is already gitignored). Never use the
 `service_role` key in this app.
 
-## 3. Create the table + row-level security
+## 3. Create the tables + row-level security
 
 1. In the Supabase dashboard open **SQL Editor** (left sidebar).
 2. Click **New query**, open
@@ -35,6 +35,24 @@ Never commit `.env.local` (it is already gitignored). Never use the
    paste it in, press **Run**.
 3. You should see "Success. No rows returned". The `businesses` table now
    exists with owner-only row-level security policies.
+
+### 3b. Run the Step 2 migration (imports)
+
+Step 2 adds four tables for the Excel import. Run the second migration the
+same way: **SQL Editor -> New query**, open
+`supabase/migrations/0002_imports.sql`, copy all of it, press **Run**.
+
+This creates:
+
+- `products` — one row per product, reused by both files (matched by product
+  code, picture number, or name).
+- `sales_rows` — one row per product per month.
+- `order_rows` — projected / order / will receive / actual per product per month.
+- `imports` — import history with a SHA-256 file hash and an undo marker.
+
+All four have `owner_id` and owner-only RLS policies, exactly like
+`businesses`. Without this migration the dashboard shows "One more setup
+step" instead of silently displaying empty totals.
 
 ## 4. Turn on email login
 

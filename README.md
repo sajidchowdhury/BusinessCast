@@ -12,8 +12,8 @@ Built step by step with Claude Code following the build guide.
 | Step | Feature | Status |
 |------|---------|--------|
 | 0 | Specification (docs/SPEC.md) | Draft written, Q&A pending |
-| 1 | Login + business setup + RLS | Done (this commit) |
-| 2 | Excel import (sales + order list) | Not started |
+| 1 | Login + business setup + RLS | Done |
+| 2 | Excel import (sales + order list) | Done — wizard, validation, duplicates, undo, RLS migration 0002 |
 | 3 | Products and dashboard | Not started |
 | 4 | Calendars and settings | Not started |
 | 5 | Forecast | Not started |
@@ -34,6 +34,19 @@ npm run dev
 
 Open http://localhost:3000. Full setup instructions (creating the Supabase
 project and running the SQL) are in **docs/SUPABASE_SETUP.md**.
+
+### Build error: "Can't resolve 'xlsx'"
+
+The Excel parser is a runtime dependency. After pulling this repository, run:
+
+```bash
+npm install          # installs xlsx and its dependencies from package-lock.json
+rm -rf .next         # clears Turbopack's old module-resolution cache
+npm run dev
+```
+
+If you deploy on Vercel, make sure the build uses `npm install` (the default)
+so `dependencies` from `package.json` are installed before `next build`.
 
 ## Test that user data is isolated
 
@@ -58,11 +71,12 @@ BusinessCast/
 │   ├── app/
 │   │   ├── login/                # sign in + create account
 │   │   ├── business-setup/       # name, category, currency, supplier countries
-│   │   ├── dashboard/            # shows the business, next steps
+│   │   ├── dashboard/            # import hub, live totals, history + undo
 │   │   └── auth/callback/        # email confirmation code exchange
-│   ├── components/               # small shared UI pieces
+│   ├── components/dashboard/     # upload wizard, animated numbers, import history
+│   ├── lib/import/               # pure Excel parsers, duplicate rules, save planning
 │   ├── lib/supabase/             # browser/server clients + env checks
-│   └── middleware.ts             # session refresh + route protection
+│   └── proxy.ts                  # session refresh + route protection (Next 16)
 └── data/                         # your Excel files - gitignored, never uploaded
 ```
 
