@@ -109,7 +109,7 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
             aria-current={active ? "page" : undefined}
             className={`group flex items-center gap-3 rounded-xl px-3 py-2.5 text-sm font-medium transition ${
               active
-                ? "bg-white/10 text-white shadow-inner"
+                ? "bg-teal-400/15 font-semibold text-white ring-1 ring-teal-300/30"
                 : "text-slate-400 hover:bg-white/5 hover:text-white"
             }`}
           >
@@ -125,7 +125,17 @@ function NavLinks({ onNavigate }: { onNavigate?: () => void }) {
   );
 }
 
-function SidebarContent({ businessName, email, onNavigate }: { businessName: string; email: string; onNavigate?: () => void }) {
+function SidebarContent({
+  businessName,
+  email,
+  nextFestival,
+  onNavigate,
+}: {
+  businessName: string;
+  email: string;
+  nextFestival?: { name: string; date: string; days: number } | null;
+  onNavigate?: () => void;
+}) {
   return (
     <div className="flex h-full flex-col">
       <div className="flex h-20 items-center border-b border-white/10 px-5">
@@ -136,6 +146,17 @@ function SidebarContent({ businessName, email, onNavigate }: { businessName: str
       </div>
       <div className="flex-1 overflow-y-auto py-4">
         <NavLinks onNavigate={onNavigate} />
+        {nextFestival && (
+          <div className="mx-3 mt-4 rounded-xl border border-white/10 bg-white/5 p-3">
+            <p className="text-[10px] font-semibold uppercase tracking-wide text-slate-500">
+              Next festival
+            </p>
+            <p className="mt-0.5 text-xs font-semibold text-teal-300">{nextFestival.name}</p>
+            <p className="text-[11px] text-slate-400">
+              {nextFestival.date} · {nextFestival.days} days
+            </p>
+          </div>
+        )}
       </div>
       <div className="border-t border-white/10 p-4">
         <p className="truncate text-xs text-slate-500">{email}</p>
@@ -148,10 +169,12 @@ function SidebarContent({ businessName, email, onNavigate }: { businessName: str
 export default function AppShell({
   businessName,
   email,
+  nextFestival,
   children,
 }: {
   businessName: string;
   email: string;
+  nextFestival?: { name: string; date: string; days: number } | null;
   children: ReactNode;
 }) {
   const pathname = usePathname();
@@ -166,7 +189,7 @@ export default function AppShell({
     <div className="min-h-screen bg-slate-50">
       {/* Desktop sidebar */}
       <aside className="fixed inset-y-0 left-0 z-40 hidden w-72 bg-slate-950 text-white lg:block">
-        <SidebarContent businessName={businessName} email={email} />
+        <SidebarContent businessName={businessName} email={email} nextFestival={nextFestival} />
       </aside>
 
       {/* Mobile top bar */}
@@ -215,6 +238,7 @@ export default function AppShell({
             <SidebarContent
               businessName={businessName}
               email={email}
+              nextFestival={nextFestival}
               onNavigate={() => setOpen(false)}
             />
           </aside>

@@ -34,7 +34,7 @@ export default function SignOutButton({
       type="button"
       onClick={signOut}
       disabled={busy}
-      className={`rounded-lg border px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-60 ${
+      className={`whitespace-nowrap rounded-lg border px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-60 ${
         variant === "dark"
           ? "border-white/20 text-slate-200 hover:bg-white/10 hover:text-white"
           : "border-slate-300 text-slate-700 hover:bg-slate-50"

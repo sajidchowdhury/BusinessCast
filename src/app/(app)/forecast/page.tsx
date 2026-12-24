@@ -10,7 +10,7 @@ import {
   type SalesPoint,
 } from "@/lib/forecast/engine";
 import AnimatedNumber from "@/components/dashboard/animated-number";
-import ForecastTable from "./forecast-table";
+import ForecastTable from "@/components/forecast/forecast-table";
 
 export const dynamic = "force-dynamic";
 

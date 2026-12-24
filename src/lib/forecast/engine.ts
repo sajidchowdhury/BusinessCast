@@ -237,9 +237,15 @@ export function computeForecast(input: ForecastInput): ForecastResult {
         100
       : null;
 
+  // High confidence needs at least two scored festival windows: one window is
+  // not enough evidence that the index generalizes.
   let confidence: Confidence = "Low";
-  if (historyMonths >= 9 && mape !== null && mape <= 20) confidence = "High";
-  else if (historyMonths >= 6 && (mape === null ? historyMonths >= 12 : mape <= 35)) {
+  if (historyMonths >= 9 && scored.length >= 2 && mape !== null && mape <= 20) {
+    confidence = "High";
+  } else if (
+    historyMonths >= 6 &&
+    (mape === null ? historyMonths >= 12 : mape <= 35)
+  ) {
     confidence = "Medium";
   }
 

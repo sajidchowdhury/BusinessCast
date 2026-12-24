@@ -227,8 +227,9 @@ describe("computeForecast — confidence", () => {
     expect(result.mape).toBeNull();
   });
 
-  it("is High when the backtest is accurate and history is long", () => {
-    const history = series("2024-01", 36, [
+  it("is High when two festival windows backtest accurately", () => {
+    const history = series("2023-01", 48, [
+      "2023-01", "2023-02", "2023-03",
       "2024-01", "2024-02", "2024-03",
       "2025-01", "2025-02", "2025-03",
       "2026-01", "2026-02", "2026-03",
