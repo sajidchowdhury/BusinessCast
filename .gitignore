@@ -1,0 +1,26 @@
+# dependencies
+node_modules/
+
+# next.js
+.next/
+out/
+next-env.d.ts
+
+# production
+build/
+
+# environment secrets - never commit these
+.env
+.env.local
+.env.*.local
+
+# client data files - sales and order data must never go to GitHub
+data/
+
+# logs
+*.log
+
+# misc
+.DS_Store
+*.pem
+*.tsbuildinfo
