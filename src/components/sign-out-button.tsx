@@ -5,7 +5,13 @@ import { useState } from "react";
 import { createClient } from "@/lib/supabase/client";
 
 /** Sign-out button shown on every signed-in page. */
-export default function SignOutButton() {
+export default function SignOutButton({
+  variant = "light",
+  className = "",
+}: {
+  variant?: "light" | "dark";
+  className?: string;
+} = {}) {
   const router = useRouter();
   const [busy, setBusy] = useState(false);
 
@@ -28,7 +34,11 @@ export default function SignOutButton() {
       type="button"
       onClick={signOut}
       disabled={busy}
-      className="rounded-lg border border-slate-300 px-3 py-1.5 text-sm font-medium text-slate-700 hover:bg-slate-50 disabled:cursor-not-allowed disabled:opacity-60"
+      className={`rounded-lg border px-3 py-1.5 text-sm font-medium disabled:cursor-not-allowed disabled:opacity-60 ${
+        variant === "dark"
+          ? "border-white/20 text-slate-200 hover:bg-white/10 hover:text-white"
+          : "border-slate-300 text-slate-700 hover:bg-slate-50"
+      } ${className}`}
     >
       {busy ? "Signing out..." : "Sign out"}
     </button>
