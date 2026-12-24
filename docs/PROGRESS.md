@@ -13,6 +13,11 @@
   Projects with custom default privileges otherwise fail business setup with
   `permission denied for table businesses` (42501); the form now shows the
   real database message instead of "Something went wrong".
+- Architecture decision: five connected engines (Event & Holiday, Demand
+  Forecasting, Inventory, Logistics, Procurement & Capital) with a lost-sales
+  rule from day one — observed sales and demand estimate are separate series,
+  and censored months are imputed instead of treated as low demand. Recorded
+  in SPEC section 5; no code yet (Step 3/5).
 - Auth hardening (step 1): done. Confirm password, friendly errors,
   PKCE callback hardening, proxy.ts per Next 16, logout everywhere.
 - Step 0 (SPEC Q&A): draft spec written, 10 questions pending.
