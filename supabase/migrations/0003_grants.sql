@@ -18,6 +18,22 @@ do $$
 begin
   if to_regclass('public.businesses') is not null then
     grant select, insert, update, delete on public.businesses to authenticated;
+
+    -- Also make sure the owner-only policies exist. An older run of 0001 may
+    -- predate the insert policy, which fails the first save with
+    -- "new row violates row-level security policy".
+    drop policy if exists "businesses_select_own" on public.businesses;
+    create policy "businesses_select_own" on public.businesses
+      for select using (owner_id = auth.uid());
+    drop policy if exists "businesses_insert_own" on public.businesses;
+    create policy "businesses_insert_own" on public.businesses
+      for insert with check (owner_id = auth.uid());
+    drop policy if exists "businesses_update_own" on public.businesses;
+    create policy "businesses_update_own" on public.businesses
+      for update using (owner_id = auth.uid()) with check (owner_id = auth.uid());
+    drop policy if exists "businesses_delete_own" on public.businesses;
+    create policy "businesses_delete_own" on public.businesses
+      for delete using (owner_id = auth.uid());
   end if;
   if to_regclass('public.products') is not null then
     grant select, insert, update, delete on public.products to authenticated;
