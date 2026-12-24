@@ -9,8 +9,12 @@
   imports (owner-only RLS). 28 vitest tests, including real-file sanity.
 - Build fix: `xlsx` is a dependency. After pulling, run `npm install` (or
   `npm ci`) and clear `.next` if Turbopack cached an old resolution.
+- Setup fix: migration 0003 grants the `authenticated` role table access.
+  Projects with custom default privileges otherwise fail business setup with
+  `permission denied for table businesses` (42501); the form now shows the
+  real database message instead of "Something went wrong".
 - Auth hardening (step 1): done. Confirm password, friendly errors,
   PKCE callback hardening, proxy.ts per Next 16, logout everywhere.
 - Step 0 (SPEC Q&A): draft spec written, 10 questions pending.
-- Next: run migration 0002, import both real files, check the dashboard
-  totals (sales 1,359,613 units), then Step 3 (product pages + ABC ranking).
+- Next: run migration 0003, save the business profile, import both real
+  files, check the dashboard totals (sales 1,359,613 units), then Step 3.

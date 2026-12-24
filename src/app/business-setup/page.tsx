@@ -35,11 +35,16 @@ export default function BusinessSetupPage() {
         return;
       }
       setUserId(user.id);
-      const { data } = await supabase
+      const { data, error } = await supabase
         .from("businesses")
         .select("*")
         .eq("owner_id", user.id)
         .maybeSingle();
+      if (error) {
+        setError(error.message);
+        setChecking(false);
+        return;
+      }
       if (data) {
         const b = data as Business;
         setExisting(b);
@@ -84,7 +89,9 @@ export default function BusinessSetupPage() {
         const { error } = await supabase.from("businesses").insert(payload);
         dbError = error;
       }
-      if (dbError) throw dbError;
+      // Supabase errors are plain objects, not Error instances; wrap them so
+      // the catch below can show the real database message.
+      if (dbError) throw new Error(dbError.message);
       router.push("/dashboard");
       router.refresh();
     } catch (err) {

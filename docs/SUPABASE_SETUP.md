@@ -54,6 +54,24 @@ All four have `owner_id` and owner-only RLS policies, exactly like
 `businesses`. Without this migration the dashboard shows "One more setup
 step" instead of silently displaying empty totals.
 
+### 3c. Grant the browser role access (0003)
+
+The app saves from the browser as Supabase's `authenticated` role. Some
+projects are created with custom default privileges, which leaves that role
+unable to touch the tables even though RLS is configured — the save then
+fails with `permission denied for table businesses` (42501). Run
+`supabase/migrations/0003_grants.sql` the same way. RLS is unchanged; the
+grants only let the role execute the query.
+
+You can check whether this is the problem without logging in:
+
+```bash
+curl "$NEXT_PUBLIC_SUPABASE_URL/rest/v1/businesses?select=id&limit=1" \
+  -H "apikey: $NEXT_PUBLIC_SUPABASE_ANON_KEY"
+```
+
+A `42501 permission denied` response means the grants are missing.
+
 ## 4. Turn on email login
 
 1. Go to **Authentication -> Sign In / Providers**.
