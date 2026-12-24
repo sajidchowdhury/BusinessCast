@@ -19,6 +19,11 @@ describe("parseMonthHeader", () => {
     expect(parseMonthHeader("Sep’27")).toBe("2027-09");
     expect(parseMonthHeader("Dec 27")).toBe("2027-12");
   });
+  it("parses the clean template's YYYY-MM headers", () => {
+    expect(parseMonthHeader("2026-03")).toBe("2026-03");
+    expect(parseMonthHeader("2026-03-01")).toBe("2026-03");
+    expect(parseMonthHeader("2026-13")).toBeNull();
+  });
   it("rejects non-months", () => {
     expect(parseMonthHeader("Total")).toBeNull();
     expect(parseMonthHeader("Pic No.")).toBeNull();

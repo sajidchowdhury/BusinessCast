@@ -48,6 +48,17 @@ npm run dev
 If you deploy on Vercel, make sure the build uses `npm install` (the default)
 so `dependencies` from `package.json` are installed before `next build`.
 
+## Clean import template
+
+The original Excel files are complicated (paired Total rows, repeated headers,
+section titles). If you prefer, use the clean template:
+
+[BusinessCast_Import_Template.xlsx](public/templates/BusinessCast_Import_Template.xlsx)
+
+It has one row per product per month, fixed headers, and a README sheet. Fill
+`Products`, `Sales`, `Orders` and (optionally) `Stockouts`, then upload the
+file in the dashboard's Sales and Orders boxes. The original files still work.
+
 ## Test that user data is isolated
 
 1. Open the app in a normal browser window, create account A, complete the

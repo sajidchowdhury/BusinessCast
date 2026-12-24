@@ -295,6 +295,8 @@ export async function saveSalesImport(input: SalesSaveInput): Promise<SaveResult
           product_id: productIds[i],
           month: `${key}-01`,
           qty: p.months[key] ?? 0,
+          stock_on_hand: p.stockOnHand?.[key] ?? null,
+          stockout: p.stockouts?.[key] ?? false,
           import_id: importId,
         });
       }
@@ -389,7 +391,10 @@ export async function saveOrdersImport(input: OrdersSaveInput): Promise<SaveResu
     const productIds: string[] = new Array(kept.length);
     const toCreate: Array<{ index: number; payload: Record<string, unknown> }> = [];
     kept.forEach((p, i) => {
-      const match = matchExistingProduct({ name: p.name, picNo: p.picNo }, existing);
+      const match = matchExistingProduct(
+        { name: p.name, picNo: p.picNo, code: p.code },
+        existing,
+      );
       if (match) {
         productIds[i] = match.id;
       } else {
@@ -399,6 +404,7 @@ export async function saveOrdersImport(input: OrdersSaveInput): Promise<SaveResu
             owner_id: ownerId,
             name: p.name,
             pic_no: p.picNo,
+            code: p.code ?? null,
             category: p.category,
             price_range: p.priceRange,
             cp: p.cp,

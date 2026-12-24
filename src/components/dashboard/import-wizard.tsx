@@ -28,6 +28,7 @@ import {
 } from "@/lib/import/plan";
 import { parseSalesSheet } from "@/lib/import/sales-parser";
 import { findDuplicateGroups } from "@/lib/import/duplicates";
+import { isTemplateWorkbook, parseTemplateWorkbook } from "@/lib/import/template-parser";
 
 type Phase = "pick" | "parsing" | "mapping" | "preview" | "saving" | "done" | "error";
 
@@ -58,6 +59,8 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
   const [nameCol, setNameCol] = useState(1);
   const [codeCol, setCodeCol] = useState(0);
   const [skipped, setSkipped] = useState<Set<number>>(new Set());
+  const [isTemplate, setIsTemplate] = useState(false);
+  const [stockoutMonths, setStockoutMonths] = useState(0);
   const [progress, setProgress] = useState<Progress>({
     rows: 0, totalRows: 0, units: 0, totalUnits: 0, products: 0, totalProducts: 0,
   });
@@ -78,6 +81,8 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
     setNameCol(1);
     setCodeCol(0);
     setSkipped(new Set());
+    setIsTemplate(false);
+    setStockoutMonths(0);
     setResult(null);
     setProgress({ rows: 0, totalRows: 0, units: 0, totalUnits: 0, products: 0, totalProducts: 0 });
   }, []);
@@ -97,6 +102,27 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
       const hash = await sha256Hex(buffer);
       setFileHash(hash);
       const wb = readWorkbook(buffer);
+
+      // Clean template: one row per product per month with fixed headers.
+      // It replaces the original paired/sectioned files, so skip mapping.
+      if (isTemplateWorkbook(wb)) {
+        const parsed = parseTemplateWorkbook(wb);
+        setIsTemplate(true);
+        setStockoutMonths(parsed.stockoutMonths);
+        if (isSales) {
+          if (!parsed.sales) throw new Error("This template has no readable Sales rows.");
+          setSheetParses([{ name: "Sales", sales: parsed.sales }]);
+          setSelectedSheets(new Set(["Sales"]));
+        } else {
+          if (!parsed.orders) throw new Error("This template has no readable Orders rows.");
+          setSheetParses([{ name: "Orders", orders: parsed.orders }]);
+          setSelectedSheets(new Set(["Orders"]));
+        }
+        setPhase("preview");
+        return;
+      }
+      setIsTemplate(false);
+      setStockoutMonths(0);
 
       if (isSales) {
         const sheet = wb.SheetNames[0];
@@ -151,6 +177,7 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
   }, [isSales, salesParsed, ordersCombined]);
 
   const invalidRows = isSales ? salesParsed?.invalid ?? [] : ordersCombined?.invalid ?? [];
+  const fileWarnings = (isSales ? salesParsed?.warnings : ordersCombined?.warnings) ?? [];
   const dupGroups = useMemo(() => findDuplicateGroups(allProducts), [allProducts]);
 
   // Products the user kept after the duplicate decision. Totals and the sample
@@ -207,6 +234,7 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
         .from("imports")
         .select("file_name,created_at")
         .eq("file_hash", fileHash)
+        .eq("kind", isSales ? "sales" : "orders")
         .is("undone_at", null)
         .limit(1);
       if (prior && prior.length > 0) {
@@ -252,7 +280,12 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
       setPhase("done");
       router.refresh();
     } catch (err) {
-      setError(err instanceof Error ? err.message : "Saving failed.");
+      const message = err instanceof Error ? err.message : "Saving failed.";
+      setError(
+        /stock_on_hand|stockout|42703/i.test(message)
+          ? `${message} — run supabase/migrations/0004_stockouts.sql in the Supabase SQL Editor.`
+          : message,
+      );
       setPhase("error");
     } finally {
       savingRef.current = false;
@@ -293,19 +326,29 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
             <div>
               <p className="text-sm text-slate-600">
                 {isSales
-                  ? "Upload the month-wise sales file (totalsalemonthwise.xls)."
-                  : "Upload the yearly order list (Updated_Yearly_Order_List_-_with_CP.xlsx)."}
+                  ? "Upload your original month-wise sales file, or the Sales sheet of the clean template."
+                  : "Upload your original yearly order list, or the Orders sheet of the clean template."}
               </p>
               <button
                 type="button"
                 onClick={() => fileInput.current?.click()}
                 className="mt-3 w-full rounded-xl border-2 border-dashed border-teal-300 bg-teal-50/50 px-4 py-10 text-center text-sm font-medium text-teal-800 hover:border-teal-400 hover:bg-teal-50"
               >
-                Choose an {isSales ? ".xls" : ".xlsx"} file
+                Choose an Excel file
                 <span className="mt-1 block text-xs font-normal text-slate-500">
-                  Parsed on your device. Only validated data goes to the server.
+                  Original files and the clean template both work. Parsed on your device.
                 </span>
               </button>
+              <a
+                href="/templates/BusinessCast_Import_Template.xlsx"
+                download
+                className="mt-3 block text-center text-xs font-medium text-teal-700 underline hover:text-teal-800"
+              >
+                Download the clean import template (.xlsx)
+              </a>
+              <p className="mt-1 text-center text-[11px] text-slate-400">
+                One row per product per month — simpler than the original files.
+              </p>
               <input
                 ref={fileInput}
                 type="file"
@@ -432,6 +475,29 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
           {/* Step 3: preview */}
           {phase === "preview" && (
             <div className="space-y-5">
+              {isTemplate && (
+                <p className="rounded-lg bg-teal-50 p-3 text-sm text-teal-800">
+                  Template format detected — columns were read from the{" "}
+                  {isSales ? "Sales" : "Orders"} sheet. Review the totals below.
+                </p>
+              )}
+              {isTemplate && stockoutMonths > 0 && (
+                <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+                  {stockoutMonths} product-month{stockoutMonths === 1 ? "" : "s"} marked out of
+                  stock. The forecast will treat these as censored demand, not low demand.
+                </p>
+              )}
+              {fileWarnings.length > 0 && (
+                <div className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+                  <p className="font-medium">Notes from the file</p>
+                  <ul className="mt-1 list-disc space-y-0.5 pl-4">
+                    {fileWarnings.slice(0, 8).map((w, i) => (
+                      <li key={i}>{w}</li>
+                    ))}
+                  </ul>
+                </div>
+              )}
+
               {/* Live totals — these describe what will be saved */}
               <div className="grid gap-3 sm:grid-cols-3">
                 <PreviewCard label="Products" value={keptProducts.length} />

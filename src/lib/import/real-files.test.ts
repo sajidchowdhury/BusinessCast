@@ -28,26 +28,27 @@ function aoaOf(filePath: string, sheet?: string): unknown[][] {
 }
 
 describe.skipIf(!hasSales)("real sales file", () => {
-  const parsed = parseSalesSheet(aoaOf(salesPath) as never);
+  // Guard the file access: Vitest still collects a skipped suite's body.
+  const parsed = hasSales ? parseSalesSheet(aoaOf(salesPath) as never) : null;
 
   it("finds 496 products", () => {
-    expect(parsed.products).toHaveLength(496);
+    expect(parsed!.products).toHaveLength(496);
   });
 
   it("computes the grand total 1,359,613 by code", () => {
-    expect(parsed.grandTotal).toBe(1359613);
-    expect(parsed.grandTotalFromFile).toBe(1359613);
+    expect(parsed!.grandTotal).toBe(1359613);
+    expect(parsed!.grandTotalFromFile).toBe(1359613);
   });
 
   it("covers 24 months with no invalid rows", () => {
-    expect(parsed.months).toHaveLength(24);
-    expect(parsed.months[0].key).toBe("2025-01");
-    expect(parsed.months[23].key).toBe("2026-12");
-    expect(parsed.invalid).toHaveLength(0);
+    expect(parsed!.months).toHaveLength(24);
+    expect(parsed!.months[0].key).toBe("2025-01");
+    expect(parsed!.months[23].key).toBe("2026-12");
+    expect(parsed!.invalid).toHaveLength(0);
   });
 
   it("has no silent row loss", () => {
-    const accounted = parsed.products.length * 2 + parsed.invalid.length + parsed.structuralSkipped;
+    const accounted = parsed!.products.length * 2 + parsed!.invalid.length + parsed!.structuralSkipped;
     expect(accounted).toBe(995 - 2); // total rows minus title + header row
   });
 });
@@ -57,7 +58,9 @@ describe.skipIf(!hasOrders)("real order file", () => {
     "Light Item", "Lock Item", "Lohalokkor-Gutli",
     "Seasonal-W-Gloves", "Others- Switch", "Others- Horn",
   ];
-  const parsed = sheets.map((s) => parseOrdersSheet(aoaOf(ordersPath, s) as never, s));
+  const parsed = hasOrders
+    ? sheets.map((s) => parseOrdersSheet(aoaOf(ordersPath, s) as never, s))
+    : [];
   const all = parsed.flatMap((p) => p.products);
 
   it("finds 108 products across 6 sheets (the guide said 107, but Pic-180 Moto LED has no Projected row and was undercounted)", () => {

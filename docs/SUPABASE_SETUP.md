@@ -72,6 +72,13 @@ curl "$NEXT_PUBLIC_SUPABASE_URL/rest/v1/businesses?select=id&limit=1" \
 
 A `42501 permission denied` response means the grants are missing.
 
+### 3d. Add stockout flags (0004)
+
+Run `supabase/migrations/0004_stockouts.sql` after 0003. It adds two optional
+columns to `sales_rows`: `stock_on_hand` and `stockout`. The clean import
+template fills them; the forecast uses them to separate observed sales from
+true demand. Existing rows keep `stockout = false`.
+
 ## 4. Turn on email login
 
 1. Go to **Authentication -> Sign In / Providers**.

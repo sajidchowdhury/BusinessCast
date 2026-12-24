@@ -38,6 +38,10 @@ Products from both files are matched by code, then picture number, then name;
 suspected duplicate names/pictures are flagged for the user to keep or skip.
 Tables: products, sales_rows, order_rows, imports (history + undo).
 
+Recommended input: `public/templates/BusinessCast_Import_Template.xlsx` — one
+row per product per month with fixed headers. The original files remain
+supported; the template parser reads Products, Sales, Orders and Stockouts.
+
 ## 3. Products and dashboard
 Product list + product page: 24-month sales chart, year comparison, orders,
 arriving stock, cost price, supplier. ABC ranking by units. Manual product

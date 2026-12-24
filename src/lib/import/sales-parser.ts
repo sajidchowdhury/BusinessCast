@@ -39,7 +39,7 @@ export function parseSalesSheet(rows: AOA, overrides: SalesColumnOverrides = {})
   const months: ParsedMonth[] = [];
   const products: ParsedSalesProduct[] = [];
   let structuralSkipped = 0;
-  let grandTotalFromFile = 0;
+  let grandTotalFromFile: number | null = null;
 
   // 1. Find the header row: >= 6 cells that parse as month headers.
   let headerRow = -1;
@@ -76,7 +76,7 @@ export function parseSalesSheet(rows: AOA, overrides: SalesColumnOverrides = {})
       structuralSkipped: 0,
       warnings,
       grandTotal: 0,
-      grandTotalFromFile: 0,
+      grandTotalFromFile: null,
     };
   }
   monthCols.forEach((v) => months.push(v));
@@ -85,6 +85,8 @@ export function parseSalesSheet(rows: AOA, overrides: SalesColumnOverrides = {})
   const codeCol = overrides.codeCol ?? 0; // the paired Total row carries the code in column A
   if (totalCol === -1) {
     warnings.push("No 'Total' column found in the header; sanity cross-check against the file's own totals is disabled.");
+  } else {
+    grandTotalFromFile = 0;
   }
 
   // 2. Walk the pair rows.
@@ -147,7 +149,7 @@ export function parseSalesSheet(rows: AOA, overrides: SalesColumnOverrides = {})
         warnings.push(`Row ${r + 1} (${nameText}): ${t}`);
       } else if (t !== null) {
         product.totalFromColumn = t;
-        grandTotalFromFile += t;
+        grandTotalFromFile = (grandTotalFromFile ?? 0) + t;
       }
     }
     if (rowHasError) {

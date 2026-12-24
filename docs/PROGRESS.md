@@ -6,13 +6,19 @@
   Re-import replaces only the same (product, month) rows, so totals never
   double; skipped products are excluded from the saved total; an identical
   file warns before saving. Migration 0002: products, sales_rows, order_rows,
-  imports (owner-only RLS). 28 vitest tests, including real-file sanity.
+  imports (owner-only RLS). 42 vitest tests, including real-file sanity and the
+  template parser.
 - Build fix: `xlsx` is a dependency. After pulling, run `npm install` (or
   `npm ci`) and clear `.next` if Turbopack cached an old resolution.
 - Setup fix: migration 0003 grants the `authenticated` role table access.
   Projects with custom default privileges otherwise fail business setup with
   `permission denied for table businesses` (42501); the form now shows the
   real database message instead of "Something went wrong".
+- Clean import template: `public/templates/BusinessCast_Import_Template.xlsx`
+  (also in download/). One row per product per month with Products, Sales,
+  Orders, Stockouts and Example sheets. The wizard detects it and skips column
+  mapping; the template parser has 13 tests (42 total). Migration 0004 adds
+  `stock_on_hand` and `stockout` to `sales_rows`.
 - Architecture decision: five connected engines (Event & Holiday, Demand
   Forecasting, Inventory, Logistics, Procurement & Capital) with a lost-sales
   rule from day one — observed sales and demand estimate are separate series,
@@ -21,5 +27,6 @@
 - Auth hardening (step 1): done. Confirm password, friendly errors,
   PKCE callback hardening, proxy.ts per Next 16, logout everywhere.
 - Step 0 (SPEC Q&A): draft spec written, 10 questions pending.
-- Next: run migration 0003, save the business profile, import both real
-  files, check the dashboard totals (sales 1,359,613 units), then Step 3.
+- Next: run migrations 0003 and 0004, save the business profile, import the
+  real files or the clean template, check the dashboard totals (sales 1,359,613
+  units), then Step 3.

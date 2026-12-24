@@ -23,6 +23,9 @@ export interface ParsedSalesProduct {
   code: string | null; // code found on the paired "Total" row
   months: Partial<Record<MonthKey, number>>;
   totalFromColumn: number | null; // the file's own "Total" column, for cross-checks only
+  /** Optional stock snapshot and stockout flag from the clean template. */
+  stockOnHand?: Partial<Record<MonthKey, number>>;
+  stockouts?: Partial<Record<MonthKey, boolean>>;
 }
 
 export interface ParsedSales {
@@ -33,8 +36,8 @@ export interface ParsedSales {
   warnings: string[];
   /** sum over all products and months, computed by code */
   grandTotal: number;
-  /** sum of the file's own Total column, for the sanity check */
-  grandTotalFromFile: number;
+  /** sum of the file's own Total column, for the sanity check; null when the file has none */
+  grandTotalFromFile: number | null;
 }
 
 export type OrderKind = "projected" | "order" | "will_receive" | "actual";
@@ -50,6 +53,8 @@ export interface ParsedOrderProduct {
   sheet: string;
   sheetRow: number;
   name: string;
+  /** Product code from the clean template; the original order file has none. */
+  code?: string | null;
   picNo: string | null;
   category: string; // sheet name
   priceRange: string | null; // High / Mid / Low
@@ -81,8 +86,17 @@ export function cellText(cell: Cell): string {
 export function parseMonthHeader(text: string): MonthKey | null {
   const s = text.trim().replace(/’/g, "'");
 
+  // "2025-01" or "2025-01-31" — the clean template format
+  let m = s.match(/^(\d{4})-(\d{1,2})(?:-\d{1,2})?$/);
+  if (m) {
+    const year = Number(m[1]);
+    const month = Number(m[2]);
+    if (month >= 1 && month <= 12) return `${year}-${String(month).padStart(2, "0")}`;
+    return null;
+  }
+
   // "01/2025" or "1/2025"
-  let m = s.match(/^(\d{1,2})\/(\d{4})$/);
+  m = s.match(/^(\d{1,2})\/(\d{4})$/);
   if (m) {
     const month = Number(m[1]);
     const year = Number(m[2]);
