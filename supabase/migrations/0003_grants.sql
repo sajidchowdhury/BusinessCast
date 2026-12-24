@@ -48,8 +48,3 @@ begin
     grant select, insert, update, delete on public.imports to authenticated;
   end if;
 end $$;
-
--- Future tables created by the postgres role (for example a later migration)
--- get the same privileges automatically.
-alter default privileges in schema public
-  grant select, insert, update, delete on tables to authenticated;
