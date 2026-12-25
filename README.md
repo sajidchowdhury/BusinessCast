@@ -133,9 +133,8 @@ BusinessCast/
 The dashboard is an import hub and makes **one** query. It used to sum every
 sales and order row on each request (~30 round trips), which is why it was slow.
 Products pages 50 at a time and fetches sales rows only for the visible page.
-Forecast stores its results in a cache and reads 50 rows at a time, rebuilding
-only after an import or a settings change. Planner still loads whole tables —
-that is the last item in
+Forecast and Planner store their results in a cache and read 50 rows at a time,
+rebuilding only after an import or a settings change. Details in
 [docs/PERFORMANCE_UX_BACKLOG.md](docs/PERFORMANCE_UX_BACKLOG.md).
 
 ## Rules baked into this project

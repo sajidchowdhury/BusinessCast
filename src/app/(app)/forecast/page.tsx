@@ -31,6 +31,7 @@ import {
   readCacheTotals,
   settingsKey,
   writeCache,
+  plannerExtrasFromHistories,
 } from "@/lib/forecast/cache";
 import AnimatedNumber from "@/components/dashboard/animated-number";
 import ForecastTable from "@/components/forecast/forecast-table";
@@ -443,8 +444,21 @@ export default async function ForecastPage({
     total = pageData.total;
     pages = pageData.pages;
 
+    // The planner reads this cache too, so store the buy-sheet facts with it.
+    const unitsSold = new Map<string, number>();
+    for (const [id, history] of histories) {
+      unitsSold.set(id, history.reduce((t, p) => t + p.qty, 0));
+    }
     try {
-      await writeCache(supabase, target.kind, target.date, results, newestImport, key);
+      await writeCache(
+        supabase,
+        target.kind,
+        target.date,
+        results,
+        newestImport,
+        key,
+        plannerExtrasFromHistories(histories, unitsSold),
+      );
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err);
       if (!isMissingCacheTable(message)) throw err;

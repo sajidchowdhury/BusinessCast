@@ -1,6 +1,6 @@
 # Performance & UX backlog
 
-Date: 2026-12-25 · Status: 5 of 5 done
+Date: 2026-12-25 · Status: all five items done
 Owner-facing tracker for the "the app is slow and some things are missing" round
 of work. Each item has the diagnosis (with the evidence that produced it), the
 fix, the files it touches, and an effort estimate. Tick things off here rather
@@ -81,8 +81,13 @@ settings/calendar key changes, so the page opens instantly after the first
 visit following an import. Requires **migration `0011_forecast_cache.sql`**;
 without it the page still works, it just recomputes every time and says so.
 
-**Planner — still planned.** It shares the same data-loading shape as Forecast
-and can reuse the cache once it renders from the same source.
+**Planner — done.** It needed the same forecasts *plus* a leave-one-festival-out
+backtest that cost about three times the live forecast, so both are cached:
+`forecast_cache` (shared with the Forecast screen, now carrying the buy-sheet
+facts per product) and `backtest_cache` for the report. The sheet is built from
+the cache in one read; the buy sheet itself is paged 50 rows at a time in the
+browser. Requires **migration `0012_planner_cache.sql`**; without it the page
+recomputes and still works.
 
 1. **Paginate the query, not the render.** Replace `fetchAllRows` with
    `.range(from, from + 49)` plus a `count: "exact", head: true` request, and
@@ -186,7 +191,7 @@ import already handles through the Closing Stock / Stock on Hand columns.
 | 3 | Calendar create / delete | **Done** | — |
 | 2 | Products pagination + search | **Done** | — |
 | 2 | Forecast pagination + caching | **Done** | — |
-| 2 | Planner pagination (reuse the forecast cache) | Next | 1 session |
+| 2 | Planner cache + pagination | **Done** | — |
 | 4 | Purchase-order Excel import + template | Then | 1–2 sessions |
 | 3 | Make a new calendar kind forecastable | Backlog | 1 session |
 

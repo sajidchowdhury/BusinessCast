@@ -37,9 +37,23 @@ import {
 } from "./planner";
 import { buildTimeline, type ShutdownWindow, type TimelinePlan } from "../timeline";
 import { runBacktest, type BacktestReport } from "./backtest";
+import {
+  cacheIsFresh,
+  latestSalesImportId,
+  plannerExtrasFromHistories,
+  readBacktest,
+  readCacheAll,
+  readCacheMeta,
+  settingsKey,
+  writeBacktest,
+  writeCache,
+  type PlannerExtrasMap,
+} from "./cache";
 import { todayISO } from "../dates";
 
 type Client = Awaited<ReturnType<typeof createClient>>;
+
+type AbcClass = "A" | "B" | "C";
 
 export interface ProductRow {
   id: string;
@@ -153,52 +167,24 @@ export async function loadPlannerPage(
     return { kind, name: festival?.name ?? kind, date: festival?.date ?? "—" };
   });
 
-  let products: ProductRow[] = [];
-  let salesRows: SalesRow[] = [];
-  let orderRows: OrderRow[] = [];
-  try {
-    [products, salesRows, orderRows] = await Promise.all([
-      fetchAllRows<ProductRow>(client, "products", "id,name,code,category,cp"),
-      fetchAllRows<SalesRow>(
-        client,
-        "sales_rows",
-        "product_id,month,qty,stockout,stock_on_hand,opening_stock,stock_received,closing_stock,data_quality",
-      ),
-      fetchAllRows<OrderRow>(client, "order_rows", "product_id,kind,month,qty"),
-    ]);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Could not load your data.";
-    return {
-      status: "data-error",
-      message: /opening_stock|closing_stock|other_adjustments|data_quality/i.test(message)
-        ? "The stock-movement columns are missing. Run supabase/migrations/0006_stock_movements.sql in the Supabase SQL Editor, then refresh this page."
-        : /stock_on_hand|stockout|42703/i.test(message)
-          ? "The stockout columns are missing. Run supabase/migrations/0004_stockouts.sql in the Supabase SQL Editor, then refresh this page."
-          : /relation .* does not exist|42P01/i.test(message)
-            ? "The import tables are not in your database yet. Run migrations 0002-0004 in the Supabase SQL Editor, then refresh this page."
-            : message,
-    };
+  if (!target) {
+    return { status: "no-target" };
   }
 
-  // Current stock snapshots + the as-of date shown on the sheet.
-  const snapshotQty = new Map<string, number>();
-  let stockAsOf: string | null = null;
-  try {
-    const snapshotRows = await fetchAllRows<{
-      product_id: string;
-      qty: number | string;
-      as_of_date: string;
-    }>(client, "stock_snapshots", "product_id,qty,as_of_date");
-    for (const row of snapshotRows) {
-      snapshotQty.set(row.product_id, Number(row.qty) || 0);
-      if (row.as_of_date && (!stockAsOf || row.as_of_date > stockAsOf)) {
-        stockAsOf = String(row.as_of_date).slice(0, 10);
-      }
-    }
-  } catch {
-    // 0006 not applied yet — the order_rows fallback still works.
-  }
+  // ---- is the cached sheet still valid? --------------------------------
+  const key = settingsKey(settings, allFestivals);
+  const [meta, newestImport, backtestMeta] = await Promise.all([
+    readCacheMeta(client, target.kind, target.date),
+    latestSalesImportId(client),
+    readBacktest(client, target.kind, target.date),
+  ]);
+  const fresh = cacheIsFresh(meta, key, newestImport);
+  const backtestFresh =
+    !!backtestMeta &&
+    backtestMeta.settingsKey === key &&
+    backtestMeta.sourceImportId === newestImport;
 
+  // Purchase orders and the stock as-of date are cheap; both paths need them.
   const purchaseOrders: PurchaseOrderLite[] = [];
   try {
     const poRows = await fetchAllRows<PurchaseOrderRow>(
@@ -226,8 +212,78 @@ export async function loadPlannerPage(
     // 0008 not applied yet — the will_receive fallback still works.
   }
 
-  if (!target) {
-    return { status: "no-target" };
+  const snapshotQty = new Map<string, number>();
+  let stockAsOf: string | null = null;
+  try {
+    const snapshotRows = await fetchAllRows<{
+      product_id: string;
+      qty: number | string;
+      as_of_date: string;
+    }>(client, "stock_snapshots", "product_id,qty,as_of_date");
+    for (const row of snapshotRows) {
+      snapshotQty.set(row.product_id, Number(row.qty) || 0);
+      if (row.as_of_date && (!stockAsOf || row.as_of_date > stockAsOf)) {
+        stockAsOf = String(row.as_of_date).slice(0, 10);
+      }
+    }
+  } catch {
+    // 0006 not applied yet — the order_rows fallback still works.
+  }
+
+  // ---- fast path: everything the sheet needs is already cached ---------
+  if (fresh && backtestFresh) {
+    try {
+      const cached = await readCacheAll(client, target.kind, target.date);
+      if (cached.length > 0) {
+        const results = cached.map((c) => c.result);
+        const extras: PlannerExtrasMap = {};
+        for (const c of cached) if (c.planner) extras[c.result.productId] = c.planner;
+        const sheet = buildSheet({ results, extras, purchaseOrders, target, today, settings, shutdowns });
+        return {
+          status: "ready",
+          data: sheetData({
+            sheet,
+            target,
+            selectorKinds,
+            calendarMissing: calendar.missing,
+            settings,
+            stockAsOf,
+            backtest: backtestMeta!.report as BacktestReport,
+            productCount: results.length,
+          }),
+        };
+      }
+    } catch {
+      // Fall through to a full recompute.
+    }
+  }
+
+  // ---- slow path: load everything, compute, refill the cache -----------
+  let products: ProductRow[] = [];
+  let salesRows: SalesRow[] = [];
+  let orderRows: OrderRow[] = [];
+  try {
+    [products, salesRows, orderRows] = await Promise.all([
+      fetchAllRows<ProductRow>(client, "products", "id,name,code,category,cp"),
+      fetchAllRows<SalesRow>(
+        client,
+        "sales_rows",
+        "product_id,month,qty,stockout,stock_on_hand,opening_stock,stock_received,closing_stock,data_quality",
+      ),
+      fetchAllRows<OrderRow>(client, "order_rows", "product_id,kind,month,qty"),
+    ]);
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Could not load your data.";
+    return {
+      status: "data-error",
+      message: /opening_stock|closing_stock|other_adjustments|data_quality/i.test(message)
+        ? "The stock-movement columns are missing. Run supabase/migrations/0006_stock_movements.sql in the Supabase SQL Editor, then refresh this page."
+        : /stock_on_hand|stockout|42703/i.test(message)
+          ? "The stockout columns are missing. Run supabase/migrations/0004_stockouts.sql in the Supabase SQL Editor, then refresh this page."
+          : /relation .* does not exist|42P01/i.test(message)
+            ? "The import tables are not in your database yet. Run migrations 0002-0004 in the Supabase SQL Editor, then refresh this page."
+            : message,
+    };
   }
 
   const salesByProduct = new Map<string, SalesRow[]>();
@@ -242,15 +298,9 @@ export async function loadPlannerPage(
     list.push(row);
     ordersByProduct.set(row.product_id, list);
   }
-  const totalUnits = new Map<string, number>();
-  for (const row of salesRows) {
-    totalUnits.set(row.product_id, (totalUnits.get(row.product_id) ?? 0) + (Number(row.qty) || 0));
-  }
-  const grandTotal = [...totalUnits.values()].reduce((t, v) => t + v, 0);
 
   const currentMonth = today.slice(0, 7);
   const targetMonth = target.date.slice(0, 7);
-
   const poArriving = arrivingBefore(purchaseOrders, target.date);
   const poByProduct = new Set(purchaseOrders.map((po) => po.productId));
 
@@ -293,7 +343,6 @@ export async function loadPlannerPage(
 
   const results = products.map((product) => {
     const history = histories.get(product.id) ?? [];
-
     const orders = ordersByProduct.get(product.id) ?? [];
     const actualRows = orders
       .filter((o) => o.kind === "actual")
@@ -313,11 +362,7 @@ export async function loadPlannerPage(
       : orders
           .filter((o) => {
             const month = String(o.month).slice(0, 7);
-            return (
-              o.kind === "will_receive" &&
-              month >= currentMonth &&
-              month <= targetMonth
-            );
+            return o.kind === "will_receive" && month >= currentMonth && month <= targetMonth;
           })
           .reduce((total, o) => total + (Number(o.qty) || 0), 0);
 
@@ -341,56 +386,12 @@ export async function loadPlannerPage(
     });
   });
 
-  const timeline = buildTimeline(target.date, today, settings, shutdowns);
-  const payload = buildPlannerPayload({
-    festival: target,
-    today,
-    results,
-    purchaseOrders,
-    timeline,
-  });
-
-  // ABC rank by total units sold (same rule as the Products screen), then
-  // ABC-A first, biggest recommended order first — the shop-floor order.
-  const abcOf = new Map<string, "A" | "B" | "C">();
-  if (grandTotal > 0) {
-    const ranked = [...totalUnits.entries()].sort((a, b) => b[1] - a[1]);
-    let cumulative = 0;
-    for (const [id, units] of ranked) {
-      cumulative += (units / grandTotal) * 100;
-      abcOf.set(id, cumulative <= 80 ? "A" : cumulative <= 95 ? "B" : "C");
-    }
+  const unitsSold = new Map<string, number>();
+  for (const [id, history] of histories) {
+    unitsSold.set(id, history.reduce((t, p) => t + p.qty, 0));
   }
-
-  let allMonths = 0;
-  let allCensored = 0;
-  const rows: PlannerRow[] = payload.items.map((item) => {
-    const history = histories.get(item.productId) ?? [];
-    const classified = classifyMonths(history);
-    const censored = classified.filter((r) => r.monthClass === "censored").length;
-    const likelyPartial = classified.filter((r) => r.monthClass === "likely-partial").length;
-    const qualityFlags = history.filter((p) => p.dataQuality === "discrepancy").length;
-    allMonths += classified.length;
-    allCensored += censored;
-    return {
-      ...item,
-      abc: abcOf.get(item.productId) ?? "C",
-      monthsObserved: classified.length,
-      censoredMonths: censored,
-      likelyPartialMonths: likelyPartial,
-      qualityFlags,
-      censoredShare:
-        classified.length > 0 ? Math.round((censored / classified.length) * 100) : 0,
-      risk: plannerRisk(item),
-    };
-  });
-  rows.sort(
-    (a, b) =>
-      ({ A: 0, B: 1, C: 2 })[a.abc] - ({ A: 0, B: 1, C: 2 })[b.abc] ||
-      b.recommendedOrder - a.recommendedOrder,
-  );
-  const overallCensoredShare =
-    allMonths > 0 ? Math.round((allCensored / allMonths) * 100) : 0;
+  const extras = plannerExtrasFromHistories(histories, unitsSold);
+  const sheet = buildSheet({ results, extras, purchaseOrders, target, today, settings, shutdowns });
 
   // The honest-accuracy report behind the sheet (leave-one-festival-out).
   const backtest = runBacktest({
@@ -411,30 +412,151 @@ export async function loadPlannerPage(
     pooledMonthRatios,
   });
 
-  const livePooled = payload.items.filter((i) => i.upliftEvidence === "pooled").length;
-  const activeCount = rows.filter((r) => r.p50 > 0).length;
-  const abcACount = rows.filter((r) => r.abc === "A").length;
+  // Refill both caches so the next visit is a read. A failure here (for
+  // example migration 0012 not run yet) only means the page stays slow.
+  try {
+    await writeCache(client, target.kind, target.date, results, newestImport, key, extras);
+    await writeBacktest(client, target.kind, target.date, backtest, newestImport, key);
+  } catch {
+    // The sheet is already built; the cache is an optimisation.
+  }
 
   return {
     status: "ready",
-    data: {
-      today,
+    data: sheetData({
+      sheet,
       target,
       selectorKinds,
       calendarMissing: calendar.missing,
       settings,
       stockAsOf,
-      timeline,
-      payload,
-      rows,
       backtest,
       productCount: products.length,
-      allMonths,
-      allCensored,
-      overallCensoredShare,
-      livePooled,
-      activeCount,
-      abcACount,
-    },
+    }),
+  };
+}
+
+/** Everything the buy sheet shows, from already-computed results. */
+function buildSheet({
+  results,
+  extras,
+  purchaseOrders,
+  target,
+  today,
+  settings,
+  shutdowns,
+}: {
+  results: ReturnType<typeof computeForecast>[];
+  extras: PlannerExtrasMap;
+  purchaseOrders: PurchaseOrderLite[];
+  target: Festival;
+  today: string;
+  settings: BusinessSettings;
+  shutdowns: ShutdownWindow[];
+}): {
+  timeline: TimelinePlan;
+  payload: PlannerPayload;
+  rows: PlannerRow[];
+  allMonths: number;
+  allCensored: number;
+  overallCensoredShare: number;
+} {
+  const timeline = buildTimeline(target.date, today, settings, shutdowns);
+  const payload = buildPlannerPayload({
+    festival: target,
+    today,
+    results,
+    purchaseOrders,
+    timeline,
+  });
+
+  // ABC rank by total units sold (same rule as the Products screen), then
+  // ABC-A first, biggest recommended order first — the shop-floor order.
+  const abcOf = new Map<string, AbcClass>();
+  const ranked = Object.entries(extras)
+    .map(([id, e]) => [id, e.unitsSold] as const)
+    .sort((a, b) => b[1] - a[1]);
+  const grandTotal = ranked.reduce((t, [, units]) => t + units, 0);
+  if (grandTotal > 0) {
+    let cumulative = 0;
+    for (const [id, units] of ranked) {
+      cumulative += (units / grandTotal) * 100;
+      abcOf.set(id, cumulative <= 80 ? "A" : cumulative <= 95 ? "B" : "C");
+    }
+  }
+
+  let allMonths = 0;
+  let allCensored = 0;
+  const rows: PlannerRow[] = payload.items.map((item) => {
+    const e = extras[item.productId];
+    const monthsObserved = e?.monthsObserved ?? 0;
+    const censored = e?.censoredMonths ?? 0;
+    allMonths += monthsObserved;
+    allCensored += censored;
+    return {
+      ...item,
+      abc: abcOf.get(item.productId) ?? "C",
+      monthsObserved,
+      censoredMonths: censored,
+      likelyPartialMonths: e?.likelyPartialMonths ?? 0,
+      qualityFlags: e?.qualityFlags ?? 0,
+      censoredShare:
+        monthsObserved > 0 ? Math.round((censored / monthsObserved) * 100) : 0,
+      risk: plannerRisk(item),
+    };
+  });
+  rows.sort(
+    (a, b) =>
+      ({ A: 0, B: 1, C: 2 })[a.abc] - ({ A: 0, B: 1, C: 2 })[b.abc] ||
+      b.recommendedOrder - a.recommendedOrder,
+  );
+
+  return {
+    timeline,
+    payload,
+    rows,
+    allMonths,
+    allCensored,
+    overallCensoredShare: allMonths > 0 ? Math.round((allCensored / allMonths) * 100) : 0,
+  };
+}
+
+function sheetData({
+  sheet,
+  target,
+  selectorKinds,
+  calendarMissing,
+  settings,
+  stockAsOf,
+  backtest,
+  productCount,
+}: {
+  sheet: ReturnType<typeof buildSheet>;
+  target: Festival;
+  selectorKinds: Array<{ kind: FestivalKind; name: string; date: string }>;
+  calendarMissing: boolean;
+  settings: BusinessSettings;
+  stockAsOf: string | null;
+  backtest: BacktestReport;
+  productCount: number;
+}): PlannerPageData {
+  return {
+    today: todayISO(),
+    target,
+    selectorKinds,
+    calendarMissing,
+    settings,
+    stockAsOf,
+    timeline: sheet.timeline,
+    payload: sheet.payload,
+    rows: sheet.rows,
+    backtest,
+    productCount,
+    allMonths: sheet.allMonths,
+    allCensored: sheet.allCensored,
+    overallCensoredShare: sheet.overallCensoredShare,
+    livePooled: sheet.payload.items.filter((i) => i.upliftEvidence === "pooled").length,
+    activeCount: sheet.rows.filter((r) => r.p50 > 0).length,
+    abcACount: sheet.rows.filter((r) => r.abc === "A").length,
   };
 }

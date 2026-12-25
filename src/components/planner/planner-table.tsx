@@ -62,6 +62,10 @@ export default function PlannerTable({
   const [sortKey, setSortKey] = useState<SortKey>("abc");
   const [sortDir, setSortDir] = useState<"asc" | "desc">("asc");
   const [expanded, setExpanded] = useState<string | null>(null);
+  // 50 rows per page keeps the DOM small; the full list is still in memory
+  // for search, sort and the Excel export.
+  const [page, setPage] = useState(1);
+  const PAGE_SIZE = 50;
 
   const decorated = useMemo(
     () => rows.map((r) => ({ ...r, risk: plannerRisk(r) })),
@@ -101,6 +105,10 @@ export default function PlannerTable({
     });
   }, [decorated, query, sortKey, sortDir]);
 
+  const pages = Math.max(1, Math.ceil(view.length / PAGE_SIZE));
+  const current = Math.min(page, pages);
+  const shown = view.slice((current - 1) * PAGE_SIZE, current * PAGE_SIZE);
+
   function toggleSort(key: SortKey) {
     if (sortKey === key) {
       setSortDir((d) => (d === "asc" ? "desc" : "asc"));
@@ -124,13 +132,17 @@ export default function PlannerTable({
       <div className="flex flex-wrap items-center justify-between gap-3">
         <input
           value={query}
-          onChange={(e) => setQuery(e.target.value)}
+          onChange={(e) => {
+            setQuery(e.target.value);
+            setPage(1);
+          }}
           placeholder="Search product or code"
           className="w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-100"
         />
         <div className="flex items-center gap-3">
           <p className="text-xs text-slate-500">
-            {view.length} of {rows.length} products · ABC-A first · stock counted{" "}
+            {view.length.toLocaleString()} of {rows.length.toLocaleString()} products · page{" "}
+            {current} of {pages} · ABC-A first · stock counted{" "}
             {stockAsOf ?? "not yet"}
           </p>
           <button
@@ -204,7 +216,7 @@ export default function PlannerTable({
             </tr>
           </thead>
           <tbody>
-            {view.map((r) => (
+            {shown.map((r) => (
               <Fragment key={r.productId}>
                 <tr className="border-t border-slate-100 hover:bg-slate-50/70">
                   <td className="px-3 py-2.5">
@@ -346,6 +358,38 @@ export default function PlannerTable({
           </tbody>
         </table>
       </div>
+
+      {pages > 1 ? (
+        <nav
+          aria-label="Planner pages"
+          className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <p className="text-slate-500">
+            Page {current} of {pages} · {view.length.toLocaleString()} products
+          </p>
+          <div className="flex items-center gap-1">
+            <button
+              type="button"
+              onClick={() => setPage(current - 1)}
+              disabled={current <= 1}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-600 hover:border-teal-600 disabled:cursor-not-allowed disabled:text-slate-300"
+            >
+              ← Previous
+            </button>
+            <span className="px-2 text-slate-400">
+              {current} / {pages}
+            </span>
+            <button
+              type="button"
+              onClick={() => setPage(current + 1)}
+              disabled={current >= pages}
+              className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-600 hover:border-teal-600 disabled:cursor-not-allowed disabled:text-slate-300"
+            >
+              Next →
+            </button>
+          </div>
+        </nav>
+      ) : null}
 
       {view.length === 0 && (
         <p className="mt-3 rounded-lg bg-slate-50 p-3 text-center text-xs text-slate-500">
