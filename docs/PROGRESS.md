@@ -1,6 +1,60 @@
 # PROGRESS
 
-## Status snapshot — 2026-12-25 (verified against the repo today)
+## Status snapshot — 2026-12-25, after the accuracy review
+
+**The software is done and the forecast is now honest; the data is still the
+bottleneck.** 229 tests green, `tsc --noEmit` clean, migrations 0001–0009
+present.
+
+### What changed today
+
+Commit `04a1083` on `main` makes the accuracy claims honest:
+
+- **D-3** — a window whose demand was partly imputed is no longer scored
+  against that imputation. Only fully observed windows count.
+- **D-4** — the pooled festival ratio used to include the window it was
+  predicting. `mape` is now strictly out-of-sample; the wider figure is exposed
+  as `mapePooled` and labelled an upper bound on skill. Confidence cannot reach
+  High on pooled evidence alone.
+- **D-5** — the P90 band took the variance of one or two ratios (zero with one
+  window) and collapsed to a 25% floor. It now takes the widest of the floor,
+  the backtest error, the uplift variance and the 90th percentile of realised
+  error, on both paths. Measured coverage 63–79% → 68–86%.
+- **D-9/D-10** — `unit` and `category` are written on both import paths. They
+  were parsed and the columns existed (migration 0006), but neither save path
+  stored them.
+
+**Effect on the screen:** with 24 months of history no product has a single
+out-of-sample window, so `mape` is null for all 240 simulated products. The
+Forecast page now says "not measured yet" instead of quoting 10.3% where the
+realised error was 32.0%. Forecast values are unchanged — only what the app
+claims about them.
+
+### What was tried and rejected, with numbers
+
+| Change | Measured result | Verdict |
+|---|---|---|
+| Season index from de-festivalised months (audit D-1) | WAPE 18.4% → 22.2%; 21.4% → 29.4% with 30% stockouts | Reverted — the uplift rests on 1–2 windows, too noisy to divide out |
+| Learned trend on both paths (audit D-7) | WAPE 18.1% → 22.7% | Reverted — a Theil–Sen slope from two annual medians is pure noise |
+| Per-event windows from `pre_days` (audit D-2) | Bias −2.9% → −10.4%; forecast level shifts ~30% | Deferred — a product decision about the Eid window, not a bug fix |
+
+The correction that matters: **audit D-1 is a data problem, not an estimator
+problem.** Monthly seasonality for festival months cannot be identified from
+24 months of history. More years is the fix.
+
+### Highest-value data to add next (with the measured effect)
+
+1. **Current stock now** — every order quantity currently assumes zero on hand.
+2. **Monthly closing stock, A-items** — switches censoring detection on; this is
+   what makes the model beat last year's window.
+3. **A third year of sales** — WAPE 18.4% → 15.3%, and High confidence becomes
+   reachable.
+4. **Real purchase orders** — five rows unlock in-transit and lead-time learning.
+5. **Product category on every product** — enables pooling for the tail.
+
+---
+
+## Status snapshot — 2026-12-25, before the accuracy review
 
 **Where we are: the software is done; the data is not.** All 8 phases of the
 festival roadmap (`docs/FORECAST_ROADMAP.md`) are code complete. Verified

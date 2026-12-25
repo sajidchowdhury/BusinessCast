@@ -36,6 +36,26 @@ data layer, where no test looked before.
 
 ---
 
+## 0a. Corrections from the accuracy review (2026-12-25)
+
+The review measured the engine against known ground truth and corrected three
+items in this plan. Numbers are WAPE on a 240-product synthetic catalogue;
+method in `docs/PROGRESS.md`.
+
+| Item | Was | Now |
+|---|---|---|
+| Phase 5 season × festival separation (audit D-1) | Treated as the fix for season-blind forecasts | **Not achievable by estimator change.** De-festivalising window months (dividing the uplift back out) was implemented and measured: WAPE 18.4% → 22.2%, and 21.4% → 29.4% under heavy stockouts. Reverted. The uplift rests on 1–2 windows and is too noisy to divide out; seasonality for festival months needs more years of history. |
+| Learned trend on both paths (audit D-7) | Recommended so the manual Growth % stops being the only trend | **Rejected.** Measured 18.1% → 22.7%. A Theil–Sen slope from two annual medians is exactly identified and pure noise. The manual setting remains the trend whenever separation fails, and the explanation says so. |
+| Per-event windows from `calendar_events.pre_days` (audit D-2) | Recommended so the calendar's windows are honoured | **Deferred.** Implemented and measured: bias −2.9% → −10.4%, forecast level shifts ~30%. That is a product decision about the Eid window, not a bug fix. The plumbing is not on `main`; revisit with the owner. |
+
+**Shipped instead** (commit `04a1083`): audit D-3, D-4, D-5 and D-9/D-10. The
+backtest now measures what it claims, the P90 band is calibrated against
+realised error, and `unit`/`category` are stored.
+
+**What this does to the plan:** nothing in phases 1–8 is reopened. The accuracy
+ceiling is set by data, so the next work is the owner checklist in §8, not more
+model code.
+
 ## 1. What we already have (verified, no guesswork)
 
 Good news first: the engine is **already festival-centric**, so this plan

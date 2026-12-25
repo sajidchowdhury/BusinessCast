@@ -11,16 +11,52 @@ Built step by step with Claude Code following the build guide.
 
 | Step | Feature | Status |
 |------|---------|--------|
-| 0 | Specification (docs/SPEC.md) | Draft written, Q&A pending |
+| 0 | Specification (docs/SPEC.md) | Draft written |
 | 1 | Login + business setup + RLS | Done |
-| 2 | Excel import (sales + order list) | Done — wizard, validation, duplicates, undo, RLS migration 0002 |
-| 3 | Products and dashboard | Not started |
-| 4 | Calendars and settings | Not started |
-| 5 | Forecast | Not started |
-| 6 | Order and money timeline | Not started |
-| 7 | Marketing panel | Not started |
-| 8 | AI assistant | Not started |
+| 2 | Excel import (sales + order list) | Done — wizard, validation, duplicates, undo, idempotent re-import |
+| 3 | Products and dashboard | Done |
+| 4 | Calendars and settings | Done |
+| 5 | Forecast | Done — censor-aware, season × festival, honest backtest |
+| 6 | Order and money timeline | Done |
+| 7 | Marketing panel | Not built (out of scope for prediction) |
+| 8 | AI assistant | Not built (out of scope for prediction) |
 | 9 | Launch | Not started |
+
+229 tests pass, `tsc --noEmit` is clean, migrations 0001–0009 are present.
+Migrations 0006–0009 must be run by hand in the Supabase SQL editor.
+
+
+## Accuracy, measured
+
+On 2026-12-25 the engine was measured against known ground truth: the real
+`computeForecast()` was run on a 240-product synthetic catalogue (three tiers,
+Poisson demand, 15% stock-constrained months) and its Eid-ul-Fitr 2027 forecast
+was compared with the demand that had actually been generated. Method and full
+results are in `docs/PROGRESS.md`.
+
+| History | WAPE, whole catalogue | WAPE, top 20% of products | WAPE, tail |
+|---|---|---|---|
+| 12 months | 28.4% | 27.3% | 40.8% |
+| 24 months, no stock columns | 18.1% | 15.3% | 49.5% |
+| 24 months + stock columns | 18.4% | 16.8% | 51.5% |
+| 36 months + stock columns | 15.3% | 14.0% | 42.5% |
+
+Two things to take from that table. The stock columns are what make the model
+beat the alternative: without them the engine **loses** to copying last year's
+window (18.1% vs 14.6%), with them it wins (18.4% vs 19.5%). And the tail stays
+at 40–50% at every history length — the model is for the top of the catalogue,
+not all of it.
+
+The Forecast page shows **"not measured yet"** until a product has one festival
+window that was fully observed *and* predicted from its own earlier windows.
+That is deliberate. The previous backtest reported 10.3% where the realised
+error on the same window was 32.0%.
+
+## Next
+
+The model is not the bottleneck; the data is. In order: current stock, monthly
+closing stock, a third year of sales, real purchase orders, then product
+category. `docs/PROGRESS.md` has the checklist and the measured effect of each.
 
 ## Quick start
 

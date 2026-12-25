@@ -380,5 +380,36 @@ cards split; export totals match the screen.
 
 ---
 
+## G. Post-audit verification (2026-12-25)
+
+Every recommendation above was either implemented or measured and rejected.
+Figures are WAPE on a 240-product synthetic catalogue with known ground truth;
+method and full results in `docs/PROGRESS.md`.
+
+| Item | Status | Evidence |
+|---|---|---|
+| D-1 season × festival separation | **Rejected** | De-festivalising window months: WAPE 18.4% → 22.2%; 21.4% → 29.4% at 30% stockouts. The uplift rests on 1–2 windows and is too noisy to divide out. This is a data problem — it needs more years, not a better estimator. |
+| D-2 per-event windows | **Deferred** | Implemented: bias −2.9% → −10.4%, forecast level shifts ~30%. A product decision about the Eid window, not a bug. |
+| D-3 backtest target imputed | **Fixed** (`04a1083`) | `FestivalWindowSample.observed`; only fully observed windows feed `mape`. |
+| D-4 in-sample MAPE | **Fixed** (`04a1083`) | `mape` is own-prior-only; `mapePooled` reported separately. Measured 10.3% reported against 32.0% realised before the split. |
+| D-5 P90 under-coverage | **Fixed** (`04a1083`) | Band = widest of floor, backtest error, uplift variance and p90 of realised error. Coverage 63–79% → 68–86%. |
+| D-6 confidence ceiling | **Correct by design** | With 24 months no product has two independent windows; the UI now says so instead of implying otherwise. |
+| D-7 trend on both paths | **Rejected** | 18.1% → 22.7%. Two annual medians cannot identify a slope. |
+| D-8 one window for all festivals | Open | Superseded by D-2, which is deferred. |
+| D-9 `unit` dropped at save | **Fixed** (`04a1083`) | Written on both save paths. |
+| D-10 sales path writes no category | **Fixed** (`04a1083`) | Written on both save paths. |
+| D-11 `isCensored` dead code | Open | Hygiene; the live rule is `classifyMonths`. |
+| D-12 legacy `shipping_days` | Open | Hygiene. |
+
+### The finding that matters most
+
+The engine's accuracy figure was roughly 3× optimistic — 10.3% reported
+against 32.0% realised on the same window. That is fixed, and the honest answer
+with 24 months of history is **"not measured yet"**: no product has a single
+festival window that was both fully observed and predicted without pooled
+evidence. That is the correct state of the evidence, not a regression.
+
+---
+
 *Working rules honoured: no application code, schema, or data was modified; the
 only artifact of this audit is this document.*
