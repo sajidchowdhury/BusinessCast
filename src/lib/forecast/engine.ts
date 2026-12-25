@@ -1,21 +1,32 @@
 /**
  * Demand Forecasting Engine — pure functions, no database, no AI.
  *
- * Model (every number is returned so the UI can show the arithmetic):
- *   base   = median monthly demand of the last 12 months. Censored months
- *            (stockout flag, zero closing stock, zero stock on hand, or a
- *            continuity-filled missing month) contribute their IMPUTED
- *            demand — estimated from similar clean months by imputation.ts —
- *            never their observed sales, and never silence.
- *   index  = average, over past festivals of the same kind, of
- *              (demand in the pre-festival window) / (base x window months),
- *            reading demand (observed or imputed) for every window month,
- *            clamped to 0.5-3
- *   forecast = base x index x (1 + growth %)
+ * Model v2 (Phase 5: season × festival separation — every number is returned
+ * so the UI can show the arithmetic):
+ *   base    = median monthly demand of the last 12 months. Censored months
+ *             (stockout flag, zero closing stock, zero stock on hand, or a
+ *             continuity-filled missing month) contribute their IMPUTED
+ *             demand — estimated from similar clean months by imputation.ts —
+ *             never their observed sales, and never silence.
+ *   season  = month-of-year index (season.ts), shrunk toward 1 by evidence;
+ *             festival-window and censored months never inform it.
+ *   uplift  = festival effect measured WITHIN season (audit D-3): per past
+ *             window, demand / (base × Σ season index over the window's
+ *             usable months), shrunk toward 1 by window count, clamped 0.5-3.
+ *             Products with < 2 usable own windows borrow the pooled
+ *             festival-kind ratio, flagged `pooled` (audit D-7).
+ *   P50     = base × Σ season × uplift × (1 + growth) over the window
+ *   P90     = P50 × (1 + spread), spread = max(25% floor, uplift variance)
  *   safety  = base x safety stock days / 30
- *   order   = max(0, forecast + safety - current stock - arriving stock)
- *   range   = forecast x (1 +/- backtest MAPE), with a 10% floor
+ *   order   = max(0, P50 + safety - current stock - arriving stock)
  *   confidence = High / Medium / Low from history length and backtest MAPE
+ *
+ * Separation contract (audit D-3): when the evidence cannot support season ×
+ * festival separation — fewer than 2 clean months per window month type, or
+ * fewer than 2 own festival windows with no pooled evidence — the engine
+ * falls back to the v1 COMBINED index (window demand / (base × window
+ * months), manual growth setting, MAPE-based range) and says so via
+ * `seasonModel: "combined"`.
  *
  * A stockout month is censored: its observed sales are NOT treated as demand.
  * Since Phase 4 the engine reads the imputed series for censored months
@@ -23,17 +34,27 @@
  * festival window that contains a stockout can still be scored, and the base
  * is never dragged down by a month the product could not sell. Observed
  * sales rows are never modified; the imputation is computed at read time.
- * Backtest integrity: window-month imputations use only months strictly
- * before the window starts (no-lookahead).
+ * Backtest integrity: window-month imputations and season indexes use only
+ * months strictly before the window starts (no-lookahead).
  */
 import type { Festival, FestivalKind } from "@/lib/festivals";
 import { addDays } from "../dates";
 import {
   imputeDemandSeries,
+  monthType,
   previousMonthKey,
   type DemandPoint,
   type PooledMonthRatios,
 } from "./imputation";
+import {
+  MIN_SEASON_OBS,
+  buildSeasonIndex,
+  dampedTrend,
+  festivalWindows,
+  seasonValue,
+  windowMonthKeys,
+  type FestivalWindowRange,
+} from "./season";
 
 export interface SalesPoint {
   month: string; // YYYY-MM
@@ -73,6 +94,16 @@ export interface FestivalWindowSample {
   actual: number | null;
   /** what the model would have predicted for that window */
   predicted: number | null;
+  /**
+   * Phase 5: true when the ratio was measured within-season (a season index
+   * in the denominator); false = the v1 combined index (season unavailable).
+   */
+  separated: boolean;
+  /**
+   * Phase 5 (audit D-7): true when the index used for `predicted` came from
+   * the pooled festival-kind ratio instead of the product's own windows.
+   */
+  pooled: boolean;
 }
 
 export type Confidence = "High" | "Medium" | "Low";
@@ -99,8 +130,44 @@ export interface ForecastResult {
   /** censored months in the last 12 whose demand was estimated */
   imputedMonths: number;
   indexSamples: FestivalWindowSample[];
+  /**
+   * Phase 5: shrunk month-of-year season index ("01".."12"; types without
+   * clean observations are 1). The target window's months drive the forecast.
+   */
+  seasonIndex: Record<string, number>;
+  /**
+   * Phase 5: whether season × festival were separated, or the v1 combined
+   * index was used (audit D-3 insufficient-evidence fallback).
+   */
+  seasonModel: SeasonModel;
+  /** Phase 5: where the festival uplift came from. */
+  upliftEvidence: UpliftEvidence;
+  /**
+   * Phase 5: whether the applied growth was learned (damped Theil–Sen on
+   * annual clean medians) or the manual growth_percent setting.
+   */
+  growthSource: "learned" | "manual";
+  /** The growth percent actually applied (learned or manual). */
+  growthPercentApplied: number;
+  /**
+   * Phase 5: the P90 spread used on the separated path
+   * (max(25% floor, observed uplift variance)); null on the combined path,
+   * which keeps the v1 MAPE-based range.
+   */
+  spread: number | null;
   explanation: string[];
 }
+
+export type UpliftEvidence = "own" | "pooled" | "insufficient";
+
+export type SeasonModel = "separated" | "combined";
+
+/**
+ * Pooled within-season festival uplift per festival kind (audit D-7), built
+ * by `buildPooledFestivalRatios` from all products' past windows. Trusted
+ * only when at least 2 products contribute.
+ */
+export type PooledFestivalRatios = Record<string, number>;
 
 export interface ForecastInput {
   productId: string;
@@ -118,6 +185,11 @@ export interface ForecastInput {
    * estimate censored months when the product's own evidence is thin.
    */
   pooledMonthRatios?: PooledMonthRatios;
+  /**
+   * Phase 5 (audit D-7): pooled within-season festival uplift per kind,
+   * borrowed by products with fewer than 2 usable own windows.
+   */
+  pooledFestivalRatios?: PooledFestivalRatios;
 }
 
 export function monthKey(value: string): string {
@@ -140,6 +212,20 @@ function median(values: number[]): number {
   const sorted = [...values].sort((a, b) => a - b);
   const mid = Math.floor(sorted.length / 2);
   return sorted.length % 2 === 1 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
+}
+
+function mean(values: number[]): number {
+  if (values.length === 0) return 0;
+  return values.reduce((t, v) => t + v, 0) / values.length;
+}
+
+/** Sample variance (n − 1 denominator); 0 with fewer than 2 values. */
+function sampleVariance(values: number[]): number {
+  if (values.length < 2) return 0;
+  const avg = mean(values);
+  return (
+    values.reduce((t, v) => t + (v - avg) * (v - avg), 0) / (values.length - 1)
+  );
 }
 
 /** Number of calendar months a date range touches, inclusive. */
@@ -172,8 +258,16 @@ export function baseDemand(history: SalesPoint[], options?: { pooledMonthRatios?
  * Build one sample per past festival of the target kind, in date order.
  * Each sample records the window's total demand (observed + imputed, when
  * every window month has a demand value), the ratio used for the festival
- * index, and what the model would have predicted. Window-month imputations
- * use only months before the window starts, matching the no-lookahead base.
+ * uplift, and what the model would have predicted. Window-month imputations
+ * and the per-sample season index use only months before the window starts,
+ * matching the no-lookahead base.
+ *
+ * Phase 5: the ratio is measured WITHIN season when every usable window
+ * month's type has at least 2 clean season observations (audit D-3);
+ * otherwise the sample falls back to the v1 combined index (window demand /
+ * (base × usable months)) and is flagged `separated: false`. The index used
+ * for `predicted` is the mean of the product's own previous ratios, or the
+ * pooled festival-kind ratio for the first window (audit D-7, `pooled: true`).
  */
 function buildSamples(
   history: SalesPoint[],
@@ -182,7 +276,10 @@ function buildSamples(
   windowDays: number,
   beforeDate: string,
   pooledMonthRatios?: PooledMonthRatios,
+  pooledFestivalRatios?: PooledFestivalRatios,
+  windows?: FestivalWindowRange[],
 ): FestivalWindowSample[] {
+  const festivalWindowRanges = windows ?? festivalWindows(festivals, windowDays);
   const past = festivals
     .filter((f) => f.kind === kind && f.date < beforeDate)
     .sort((a, b) => a.date.localeCompare(b.date));
@@ -196,12 +293,20 @@ function buildSamples(
 
     const prior = history.filter((p) => p.month < startMonth);
     const base = baseDemand(prior, { pooledMonthRatios });
+    const cutoff = previousMonthKey(startMonth);
+
+    // Season index from evidence strictly before the window, with festival
+    // months and censored months excluded (no-lookahead).
+    const season = buildSeasonIndex(history, {
+      windows: festivalWindowRanges,
+      cutoff,
+    });
 
     // Impute window months from evidence strictly before the window: the
     // cutoff is the month before the window starts, so the window's own
     // clean months never leak into the estimates of its censored months.
     const windowPoints = imputeDemandSeries(history, {
-      cutoff: previousMonthKey(startMonth),
+      cutoff,
       pooledMonthRatios,
     }).filter((p) => p.month >= startMonth && p.month <= endMonth);
 
@@ -211,19 +316,38 @@ function buildSamples(
       (p) => p.monthClass === "censored" && p.imputedQty !== null,
     ).length;
 
-    const ratio =
-      base > 0 && usable.length > 0
-        ? usable.reduce((t, p) => t + (p.demand ?? 0), 0) / (base * usable.length)
-        : null;
+    const usableTypes = [...new Set(usable.map((p) => monthType(p.month)))];
+    const separated =
+      base > 0 &&
+      usable.length > 0 &&
+      usableTypes.every((t) => (season.counts[t] ?? 0) >= MIN_SEASON_OBS);
+    const expected = separated
+      ? base * usable.reduce((t, p) => t + seasonValue(season, p.month), 0)
+      : base * usable.length;
 
-    // The index available before this festival (no lookahead). The first
-    // festival has nothing to learn from, so it is not scored in the backtest.
+    const windowDemand = usable.reduce((t, p) => t + (p.demand ?? 0), 0);
+    const ratio = expected > 0 && usable.length > 0 ? windowDemand / expected : null;
+
+    // The uplift available before this festival (no lookahead): the mean of
+    // the product's own previous ratios, or the pooled festival-kind ratio
+    // when no own window has produced one yet (audit D-7).
     const previousRatios = samples
       .map((s) => s.ratio)
       .filter((r): r is number => r !== null);
-    const index = previousRatios.length
-      ? clamp(previousRatios.reduce((t, r) => t + r, 0) / previousRatios.length, 0.5, 3)
-      : 1;
+    let indexBefore: number | null = null;
+    let pooledUsed = false;
+    if (previousRatios.length > 0) {
+      indexBefore = clamp(mean(previousRatios), 0.5, 3);
+    } else if (
+      pooledFestivalRatios &&
+      pooledFestivalRatios[kind] !== undefined
+    ) {
+      indexBefore = clamp(pooledFestivalRatios[kind], 0.5, 3);
+      pooledUsed = true;
+    }
+
+    const predictedValue =
+      expected > 0 && indexBefore !== null ? expected * indexBefore : null;
 
     samples.push({
       festival: festival.name,
@@ -236,12 +360,11 @@ function buildSamples(
       ratio,
       actual:
         usable.length === windowPoints.length && windowPoints.length > 0
-          ? usable.reduce((t, p) => t + (p.demand ?? 0), 0)
+          ? windowDemand
           : null,
-      predicted:
-        base > 0 && previousRatios.length > 0
-          ? base * index * windowMonthsCount
-          : null,
+      predicted: predictedValue,
+      separated,
+      pooled: pooledUsed && predictedValue !== null,
     });
   }
   return samples;
@@ -264,6 +387,7 @@ export function computeForecast(input: ForecastInput): ForecastResult {
   const censoredAll = points.filter((p) => p.monthClass === "censored").length;
   const likelyPartialAll = points.filter((p) => p.monthClass === "likely-partial").length;
 
+  const windows = festivalWindows(festivals, settings.festivalWindowDays);
   const samples = buildSamples(
     sorted,
     festivals,
@@ -271,22 +395,71 @@ export function computeForecast(input: ForecastInput): ForecastResult {
     settings.festivalWindowDays,
     target.date,
     pooled,
+    input.pooledFestivalRatios,
+    windows,
   );
-  const ratios = samples
+  const ownRatios = samples
     .map((s) => s.ratio)
     .filter((r): r is number => r !== null);
-  const festivalIndex = ratios.length
-    ? clamp(ratios.reduce((t, r) => t + r, 0) / ratios.length, 0.5, 3)
-    : 1;
 
   const targetWindowStart = addDays(target.date, -settings.festivalWindowDays);
   const targetWindowMonths = monthsInWindow(targetWindowStart, target.date);
-  const growth = 1 + settings.growthPercent / 100;
-  // The index is an average monthly uplift, so the window total is
-  // base x index x calendar months in the window.
-  const forecast = Math.round(
-    base * festivalIndex * targetWindowMonths * growth,
+
+  // Phase 5 (audit D-3/D-7): separate season from festival when the evidence
+  // supports it — at least 2 clean months per window month type AND at least
+  // 2 own usable windows or a pooled festival-kind ratio. Otherwise fall
+  // back to the v1 combined index and say so.
+  const targetSeason = buildSeasonIndex(sorted, { windows });
+  const targetKeys = windowMonthKeys(targetWindowStart, target.date);
+  const seasonOk = targetKeys.every(
+    (k) => (targetSeason.counts[monthType(k)] ?? 0) >= MIN_SEASON_OBS,
   );
+  const pooledUplift = input.pooledFestivalRatios?.[target.kind];
+  const separated =
+    base > 0 && seasonOk && (ownRatios.length >= 2 || pooledUplift !== undefined);
+
+  let festivalIndex: number;
+  let upliftEvidence: UpliftEvidence;
+  let expected: number;
+  let spread: number | null;
+  if (separated) {
+    // Season-expected demand: base × Σ season index over the window's
+    // calendar months (each month type weighted by its shrunk index).
+    expected = base * targetKeys.reduce((t, k) => t + seasonValue(targetSeason, k), 0);
+    if (ownRatios.length >= 2) {
+      const n = ownRatios.length;
+      const avg = mean(ownRatios);
+      festivalIndex = clamp(1 + (avg - 1) * (n / (n + 1)), 0.5, 3);
+      upliftEvidence = "own";
+      // P90 spread: observed variance of the raw window uplifts, floored at
+      // 25% so thin evidence never promises a razor-thin range (§4 step 4).
+      spread = Math.max(0.25, sampleVariance(ownRatios));
+    } else {
+      festivalIndex = clamp(pooledUplift ?? 1, 0.5, 3);
+      upliftEvidence = "pooled";
+      spread = 0.25;
+    }
+  } else {
+    // v1 combined path: the uplift already carries season + festival, so the
+    // window total is base × index × calendar months.
+    expected = base * targetWindowMonths;
+    festivalIndex = ownRatios.length ? clamp(mean(ownRatios), 0.5, 3) : 1;
+    upliftEvidence = ownRatios.length > 0 ? "own" : "insufficient";
+    spread = null;
+  }
+
+  // Trend (§4 step 3): on the separated path the learned damped Theil–Sen
+  // slope wins when it has 2+ clean years; the manual growth_percent setting
+  // applies only for thinner evidence. The combined path keeps v1 behavior
+  // (manual setting always).
+  const trend = separated ? dampedTrend(sorted, { windows }) : null;
+  const growthSource: "learned" | "manual" =
+    trend !== null && trend.slopePerYear !== null ? "learned" : "manual";
+  const growthPercentApplied =
+    growthSource === "learned" ? trend!.percentPerYear : settings.growthPercent;
+  const growth = 1 + growthPercentApplied / 100;
+
+  const forecast = Math.round(expected * festivalIndex * growth);
   const safetyStock = (base * settings.safetyStockDays) / 30;
   const orderQty = Math.max(
     0,
@@ -321,7 +494,12 @@ export function computeForecast(input: ForecastInput): ForecastResult {
 
   const uncertainty = mape === null ? 0.25 : Math.max(0.1, Math.min(1, mape / 100));
   const low = Math.max(0, Math.round(forecast * (1 - uncertainty)));
-  const high = Math.round(forecast * (1 + uncertainty));
+  // P90 (§4 step 4): the zero-stockout quantity. Separated path: P50 ×
+  // (1 + spread) with the 25% floor. Combined path: the v1 MAPE-based band.
+  const high =
+    spread !== null
+      ? Math.round(forecast * (1 + spread))
+      : Math.round(forecast * (1 + uncertainty));
 
   const explanation: string[] = [];
   if (base <= 0) {
@@ -354,14 +532,51 @@ export function computeForecast(input: ForecastInput): ForecastResult {
     );
   }
   if (base > 0) {
-    explanation.push(
-      ratios.length > 0
-        ? `${target.name} index ${festivalIndex.toFixed(2)}× — average of ${ratios.length} past festival window(s).`
-        : `No past ${target.name} window with usable data; using a neutral 1.00× index.`,
-    );
-    explanation.push(
-      `Forecast ${forecast} units for the ${settings.festivalWindowDays}-day window before ${target.date} (${targetWindowMonths} calendar months).`,
-    );
+    if (separated) {
+      const seasonParts = targetKeys.map((k) => {
+        const t = monthType(k);
+        return `${t}: ${targetSeason.index[t].toFixed(2)}× (n=${targetSeason.counts[t]})`;
+      });
+      explanation.push(
+        `Season profile (shrunk month-of-year index): ${seasonParts.join(", ")} — season-expected demand for this window is ${Math.round(expected)} units.`,
+      );
+      explanation.push(
+        upliftEvidence === "own"
+          ? `${target.name} uplift ${festivalIndex.toFixed(2)}× — shrunk mean of ${ownRatios.length} own past window(s) measured within-season (raw ratios ${ownRatios.map((r) => r.toFixed(2)).join(", ")}).`
+          : `${target.name} uplift ${festivalIndex.toFixed(2)}× — pooled from other products' past ${target.name} windows (own usable windows: ${ownRatios.length}).`,
+      );
+      explanation.push(
+        growthSource === "learned"
+          ? `Trend ${growthPercentApplied >= 0 ? "+" : ""}${growthPercentApplied.toFixed(1)}%/yr learned from ${trend!.years} years of clean history (Theil–Sen, damped ×0.8, clamped −30% to +50%).`
+          : `Trend: manual setting ${growthPercentApplied}% applied (learned trend needs 2+ years of clean history; found ${trend?.years ?? 0}).`,
+      );
+      explanation.push(
+        `P50 forecast ${forecast} = season-expected ${Math.round(expected)} × uplift ${festivalIndex.toFixed(2)} × growth ${growth.toFixed(2)}, for the ${settings.festivalWindowDays}-day window before ${target.date}.`,
+      );
+      explanation.push(
+        upliftEvidence === "own"
+          ? `P90 ${high} = P50 × (1 + ${spread!.toFixed(2)}) — the zero-stockout quantity (spread = max(25% floor, observed uplift variance ${sampleVariance(ownRatios).toFixed(2)})).`
+          : `P90 ${high} = P50 × (1 + ${spread!.toFixed(2)}) — the zero-stockout quantity (pooled evidence, spread floor 25%).`,
+      );
+    } else {
+      explanation.push(
+        `Season and festival effects could not be separated from this history (needs ≥ ${MIN_SEASON_OBS} clean months per window month type and ≥ 2 own festival windows, or pooled evidence) — using the combined festival index (v1 model).`,
+      );
+      explanation.push(
+        ownRatios.length > 0
+          ? `${target.name} combined index ${festivalIndex.toFixed(2)}× — average of ${ownRatios.length} past festival window(s).`
+          : `No past ${target.name} window with usable data; using a neutral 1.00× index.`,
+      );
+      explanation.push(
+        `P50 forecast ${forecast} units for the ${settings.festivalWindowDays}-day window before ${target.date} (${targetWindowMonths} calendar months).`,
+      );
+      explanation.push(
+        `Growth: manual setting ${growthPercentApplied}% applied.`,
+      );
+      explanation.push(
+        `Range ${low}–${high} = P50 × (1 ± ${(uncertainty * 100).toFixed(0)}%) from the backtest.`,
+      );
+    }
     explanation.push(
       `Safety stock ${Math.round(safetyStock)} = ${settings.safetyStockDays} days of base demand.`,
     );
@@ -401,6 +616,58 @@ export function computeForecast(input: ForecastInput): ForecastResult {
     censoredMonths,
     imputedMonths,
     indexSamples: samples,
+    seasonIndex: targetSeason.index,
+    seasonModel: separated ? "separated" : "combined",
+    upliftEvidence,
+    growthSource,
+    growthPercentApplied,
+    spread,
     explanation,
   };
+}
+
+/**
+ * Pooled within-season festival uplift per kind (audit D-7): every usable
+ * past window ratio from every product goes into one median per festival
+ * kind. Trusted only when at least 2 products contribute (mirroring the
+ * pooled month-type ratios), so one odd product cannot set the multiplier.
+ *
+ * Computed at read time from all histories; today is after every history
+ * month, so there is no lookahead for the live forecast.
+ */
+export function buildPooledFestivalRatios(
+  histories: SalesPoint[][],
+  festivals: Festival[],
+  windowDays: number,
+): PooledFestivalRatios {
+  const windows = festivalWindows(festivals, windowDays);
+  const kinds = [...new Set(festivals.map((f) => f.kind))];
+  const pooled: PooledFestivalRatios = {};
+  for (const kind of kinds) {
+    const ratios: number[] = [];
+    let contributors = 0;
+    for (const history of histories) {
+      const samples = buildSamples(
+        history,
+        festivals,
+        kind,
+        windowDays,
+        "9999-12-31",
+        undefined,
+        undefined,
+        windows,
+      );
+      const own = samples
+        .map((s) => s.ratio)
+        .filter((r): r is number => r !== null);
+      if (own.length > 0) {
+        contributors += 1;
+        ratios.push(...own);
+      }
+    }
+    if (contributors >= 2) {
+      pooled[kind] = median(ratios);
+    }
+  }
+  return pooled;
 }
