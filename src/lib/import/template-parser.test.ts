@@ -176,18 +176,20 @@ const templatePath = path.join(
 );
 
 describe.skipIf(!fs.existsSync(templatePath))("generated template file", () => {
-  it("parses rows added to the real template", () => {
+  it("parses rows added to the real template (v3 lite Sales layout)", () => {
     const wb = XLSX.read(fs.readFileSync(templatePath), { type: "buffer" });
     XLSX.utils.sheet_add_aoa(
       wb.Sheets["Products"],
       [["P001", "Signal Light", "Pic-13", "Electrical", 250, "Senlo", "pcs"]],
       { origin: "A2" },
     );
+    // v3 Sales layout: Code, Month, Units Sold, Closing Stock, Out of Stock?,
+    // Opening Stock, Received, Adjustments (no Product Name column).
     XLSX.utils.sheet_add_aoa(
       wb.Sheets["Sales"],
       [
-        ["P001", "Signal Light", "2026-03", 120, 100, 50, 30, 0, "No"],
-        ["P001", "Signal Light", "2026-04", 30, 30, 0, 0, 0, "Yes"],
+        ["P001", "2026-03", 120, 30, "No", 100, 50, 0],
+        ["P001", "2026-04", 30, 0, "Yes", 30, 0, 0],
       ],
       { origin: "A2" },
     );
@@ -198,7 +200,7 @@ describe.skipIf(!fs.existsSync(templatePath))("generated template file", () => {
     );
     XLSX.utils.sheet_add_aoa(
       wb.Sheets["Current Stock"],
-      [["P001", "Signal Light", 25, "Shop count"]],
+      [["P001", 25, "Shop count"]],
       { origin: "A2" },
     );
 
@@ -207,11 +209,14 @@ describe.skipIf(!fs.existsSync(templatePath))("generated template file", () => {
     const parsed = parseTemplateWorkbook(reparsed);
 
     expect(parsed.sales!.grandTotal).toBe(150);
+    // Name resolved from the Products sheet — the Sales sheet has no name column.
+    expect(parsed.sales!.products[0].name).toBe("Signal Light");
     expect(parsed.sales!.products[0].stockouts?.["2026-04"]).toBe(true);
     expect(parsed.sales!.products[0].openingStock?.["2026-03"]).toBe(100);
     expect(parsed.sales!.products[0].closingStock?.["2026-03"]).toBe(30);
     expect(parsed.sales!.products[0].dataQuality?.["2026-03"]).toBe("reconciles");
     expect(parsed.reconciliation).toEqual({ checked: 2, reconciles: 2, discrepancy: 0 });
+    // Current Stock: name resolved from the Products catalogue.
     expect(parsed.currentStock!.products[0]).toEqual({
       code: "P001",
       name: "Signal Light",
@@ -262,5 +267,64 @@ describe("template without a Purchases sheet", () => {
     const parsed = parseTemplateWorkbook(workbook({ Products: products, Sales: sales, Orders: orders }));
     expect(parsed.purchaseOrders).toBeNull();
     expect(parsed.currentStock).toBeNull();
+  });
+});
+
+describe("lite Sales sheet (v3 — no Product Name, closing stock only)", () => {
+  const liteSales = [
+    ["Product Code", "Month", "Units Sold", "Closing Stock", "Out of Stock?"],
+    ["P001", "2026-03", 120, 30, "No"],
+    ["P001", "2026-04", 0, 0, "Yes"],
+    ["P002", "2026-03", 45, null, "No"], // closing unknown — blank stays blank
+  ];
+
+  it("parses the lite layout and resolves names from the Products sheet", () => {
+    const parsed = parseTemplateWorkbook(
+      workbook({ Products: products, Sales: liteSales, Orders: orders }),
+    );
+    expect(parsed.sales).not.toBeNull();
+    expect(parsed.sales!.products).toHaveLength(2);
+    expect(parsed.sales!.grandTotal).toBe(165);
+    expect(parsed.sales!.invalid).toHaveLength(0);
+    const p001 = parsed.sales!.products.find((p) => p.code === "P001")!;
+    expect(p001.name).toBe("Signal Light"); // from the Products catalogue
+    expect(p001.months).toEqual({ "2026-03": 120, "2026-04": 0 });
+    expect(p001.closingStock).toEqual({ "2026-03": 30, "2026-04": 0 });
+    expect(p001.stockouts).toEqual({ "2026-04": true });
+    // Closing stock unknown stays null — never a fake zero.
+    const p002 = parsed.sales!.products.find((p) => p.code === "P002")!;
+    expect(p002.closingStock?.["2026-03"]).toBeUndefined();
+  });
+
+  it("never flags a closing-only row as a reconciliation discrepancy", () => {
+    const parsed = parseTemplateWorkbook(
+      workbook({ Products: products, Sales: liteSales, Orders: orders }),
+    );
+    const p001 = parsed.sales!.products.find((p) => p.code === "P001")!;
+    expect(p001.dataQuality?.["2026-03"]).toBe("ok");
+    expect(parsed.reconciliation).toEqual({ checked: 0, reconciles: 0, discrepancy: 0 });
+    expect(parsed.warnings.some((w) => /do not balance/.test(w))).toBe(false);
+  });
+
+  it("still reconciles when Opening or Received is filled alongside Closing", () => {
+    // Full v3 header (9 columns): one lite row (opening/received blank),
+    // one row with movement columns that does not balance.
+    const full = [
+      ["Product Code", "Month", "Units Sold", "Closing Stock", "Out of Stock?", "Opening Stock", "Received (this month)", "Adjustments", "Notes"],
+      ["P002", "2026-03", 45, 15, "No", null, null, null, null],
+      ["P002", "2026-04", 10, 55, "No", 60, null, null, null], // 60 - 10 = 50 ≠ 55
+    ];
+    const parsed = parseTemplateWorkbook(
+      workbook({ Products: products, Sales: full, Orders: orders }),
+    );
+    const p002 = parsed.sales!.products.find((p) => p.code === "P002")!;
+    expect(p002.dataQuality?.["2026-03"]).toBe("ok"); // closing-only row
+    expect(p002.dataQuality?.["2026-04"]).toBe("discrepancy");
+    expect(parsed.reconciliation).toEqual({ checked: 1, reconciles: 0, discrepancy: 1 });
+    expect(parsed.warnings.some((w) => /do not balance/.test(w))).toBe(true);
+  });
+
+  it("keeps detection as a template workbook (Sales + Orders headers)", () => {
+    expect(isTemplateWorkbook(workbook({ Products: products, Sales: liteSales, Orders: orders }))).toBe(true);
   });
 });

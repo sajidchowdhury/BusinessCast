@@ -65,22 +65,38 @@ missing inputs above exist.
 7. Optional: product categories — lets sparse products borrow category
    evidence (backlog item, not built).
 
-### Excel import — keep it or simplify it? (proposal, decision pending)
+### Excel import — simplified (template v3, built 2026-12-25)
 
-Recommendation: **simplify the input burden, keep the safety rails.** The
-template's Sales sheet asks 10 columns per product-month (~59,000 cells a
-year at current catalogue size) — unrealistic as a monthly habit. Proposed
-lite path: Code, Month, Units Sold, **Closing Stock (optional)** and the
-stockout tick — 5 columns; opening/received/adjustments stay supported but
-optional, and stock columns are only expected for A-items. The wizard's
-preview, per-row reasons, duplicate handling, idempotent re-import and
-history/undo all stay — they are the quality guards. No schema change
-needed. Not built yet — say the word.
+**Done.** The input burden is cut to the data the forecast actually consumes;
+all safety rails (preview, per-row reasons, duplicate handling, idempotent
+re-import, history/undo) stay. The Sales sheet's monthly habit is now 4
+optional-beyond-3 columns — Code, Month, Units Sold, Closing Stock (0 =
+stockout censoring trigger), Out of Stock? — with Opening/Received/
+Adjustments kept as optional full-stock columns, and Product Name resolved
+from the Products sheet instead of retyped every row. Closing-only rows are
+never flagged as discrepancies. Details in the work log below.
 
 ---
 
 ## Work log (oldest at the bottom)
 
+- Template v3 — simplified Excel input, nothing the forecast needs removed.
+  The Sales sheet drops Product Name (resolved from the Products sheet by
+  code) and puts the monthly habit first: Product Code, Month, Units Sold,
+  Closing Stock, Out of Stock? — with Opening / Received / Adjustments kept
+  as optional full-stock columns (F-H) for owners who keep complete records.
+  Current Stock drops Product Name too (parseCurrentStockSheet gains an
+  optional catalogue param that resolves names from Products). Parser
+  refinement: reconciliation runs only when Opening or Received is filled —
+  a closing-only row stores the month-end stock for stockout censoring but
+  is never flagged (previously every lite row read as a false discrepancy:
+  expected closing = 0 + 0 − qty). README and Example sheets rewritten
+  around the monthly habit; the wizard's template detection is unchanged
+  (isTemplateWorkbook still keys on the Sales + Orders headers). 225 tests
+  green (4 new: lite layout, name resolution, closing-only never flagged,
+  mixed sheet still reconciles), typecheck + production build clean. No
+  migration, no new dependency. Owner to do: download the new template and
+  use it from the next month; old v2 files still import unchanged.
 - Phase 8 (festival roadmap) code complete: data-layer integration
   verification — the first tests for the wiring under the screens. All seven
   phases tested their pure modules, but the Planner screen carried ~310 lines

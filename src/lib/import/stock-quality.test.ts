@@ -143,9 +143,12 @@ describe("template with stock movement columns", () => {
     expect(p001.closingStock!["2026-03"]).toBe(30);
     expect(p001.stockOnHand!["2026-03"]).toBe(30);
     const p002 = parsed.sales!.products.find((p) => p.code === "P002")!;
-    // Only closing provided: blank counts as zero → 0 - 45 ≠ 15 is a discrepancy.
-    expect(p002.dataQuality!["2026-03"]).toBe("discrepancy");
-    expect(parsed.reconciliation).toEqual({ checked: 3, reconciles: 1, discrepancy: 2 });
+    // Only closing provided (no Opening/Received): the month-end stock is
+    // stored for censoring but reconciliation is skipped — without the
+    // movement columns the arithmetic would always read as a false
+    // discrepancy, so the row stays 'ok'.
+    expect(p002.dataQuality!["2026-03"]).toBe("ok");
+    expect(parsed.reconciliation).toEqual({ checked: 2, reconciles: 1, discrepancy: 1 });
     expect(parsed.warnings.some((w) => /do not balance/.test(w))).toBe(true);
   });
 

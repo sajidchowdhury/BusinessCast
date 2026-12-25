@@ -314,13 +314,20 @@ function parseSales(
     if (adjustments !== null) product.adjustments![month] = adjustments;
     if (out === true) product.stockouts![month] = true;
 
-    const quality = checkReconciliation({
-      qty: qtyValue,
-      opening,
-      received,
-      closing: monthEndStock,
-      adjustments,
-    });
+    // Reconciliation needs the movement columns to be meaningful. A lite row
+    // (closing stock only) stores the month-end stock for censoring but is
+    // never flagged: without opening/received the arithmetic would always
+    // read as a false discrepancy.
+    const hasMovements = opening !== null || received !== null;
+    const quality = hasMovements
+      ? checkReconciliation({
+          qty: qtyValue,
+          opening,
+          received,
+          closing: monthEndStock,
+          adjustments,
+        })
+      : "ok";
     product.dataQuality![month] = quality;
     if (quality !== "ok") {
       reconcile.checked += 1;
@@ -543,9 +550,15 @@ function applyStockouts(wb: XLSX.WorkBook, sales: ParsedSales, warnings: string[
 /**
  * Parse a "Current Stock" sheet — one row per product with the quantity in
  * stock right now ("opening stock now"). Also used standalone by the
- * Settings bulk importer on the first sheet of any workbook.
+ * Settings bulk importer on the first sheet of any workbook. When the
+ * template's Products catalogue is available, names are resolved from it so
+ * the lite sheet (no Product Name column) still shows real names.
  */
-export function parseCurrentStockSheet(rows: AOA, warnings: string[]): ParsedCurrentStock | null {
+export function parseCurrentStockSheet(
+  rows: AOA,
+  warnings: string[],
+  catalogue?: Map<string, string>,
+): ParsedCurrentStock | null {
   const header = findHeader(rows, ["Product Code"]);
   if (!header) {
     warnings.push("Current Stock sheet: no header row with Product Code; current stock was not read.");
@@ -591,7 +604,10 @@ export function parseCurrentStockSheet(rows: AOA, warnings: string[]): ParsedCur
     seen.add(code);
     products.push({
       code,
-      name: (nameCol >= 0 ? cellText(row[nameCol]) : "") || code,
+      name:
+        (nameCol >= 0 ? cellText(row[nameCol]) : "") ||
+        catalogue?.get(code) ||
+        code,
       qty,
       note: noteCol >= 0 ? cellText(row[noteCol]) || null : null,
     });
@@ -608,7 +624,11 @@ export function parseTemplateWorkbook(wb: XLSX.WorkBook): TemplateParse {
 
   const currentRows = sheetRows(wb, "Current Stock");
   const currentStock = currentRows
-    ? parseCurrentStockSheet(currentRows, warnings)
+    ? parseCurrentStockSheet(
+        currentRows,
+        warnings,
+        new Map([...products.values()].map((p) => [p.code, p.name])),
+      )
     : null;
 
   const purchaseRows = sheetRows(wb, "Purchases");
