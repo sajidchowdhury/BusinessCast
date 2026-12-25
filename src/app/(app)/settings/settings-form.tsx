@@ -58,7 +58,6 @@ export default function SettingsForm({ initial }: { initial: BusinessSettings })
           growth_percent: Number(s.growthPercent),
           stock_ready_days: Number(s.stockReadyDays),
           production_days: Number(s.productionDays),
-          shipping_days: Number(s.shippingDays),
           customs_days: Number(s.customsDays),
           sea_shipping_days: Number(s.seaShippingDays),
           air_shipping_days: Number(s.airShippingDays),
@@ -162,10 +161,15 @@ export default function SettingsForm({ initial }: { initial: BusinessSettings })
       <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
         <h2 className="text-base font-semibold">Order timeline</h2>
         <p className="mt-1 text-xs text-slate-500">
-          Used to work backwards from each festival to the order date and the deposit.
+          These numbers work backwards from each festival to two order-by dates — one
+          for sea, one for air — and Chinese factory closures from the Calendar pull
+          those dates earlier when they collide.
         </p>
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-          <Field label="Stock ready (days)" hint="Before the festival.">
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+          <Field
+            label="Stock ready (days)"
+            hint="Goods must be on the shelf this many days before the festival."
+          >
             <input
               type="number"
               min={0}
@@ -176,7 +180,10 @@ export default function SettingsForm({ initial }: { initial: BusinessSettings })
               className={inputClass}
             />
           </Field>
-          <Field label="Production (days)">
+          <Field
+            label="Production (days)"
+            hint="Factory time from confirmed order to goods ready to leave China."
+          >
             <input
               type="number"
               min={0}
@@ -187,18 +194,10 @@ export default function SettingsForm({ initial }: { initial: BusinessSettings })
               className={inputClass}
             />
           </Field>
-          <Field label="Shipping (days)">
-            <input
-              type="number"
-              min={0}
-              max={120}
-              step={1}
-              value={s.shippingDays}
-              onChange={(e) => set("shippingDays", Number(e.target.value))}
-              className={inputClass}
-            />
-          </Field>
-          <Field label="Customs (days)">
+          <Field
+            label="Customs (days)"
+            hint="Port clearance and inland delivery after arrival in Bangladesh."
+          >
             <input
               type="number"
               min={0}
@@ -209,7 +208,10 @@ export default function SettingsForm({ initial }: { initial: BusinessSettings })
               className={inputClass}
             />
           </Field>
-          <Field label="Sea shipping (days)" hint="China → Bangladesh by sea; the PO lead-time report compares against this.">
+          <Field
+            label="Sea shipping (days)"
+            hint="China → Chittagong by vessel; sets the sea order-by date. Around 35 is realistic — the old default of 20 was optimistic. Also the baseline the PO lead-time report compares against."
+          >
             <input
               type="number"
               min={0}
@@ -220,7 +222,10 @@ export default function SettingsForm({ initial }: { initial: BusinessSettings })
               className={inputClass}
             />
           </Field>
-          <Field label="Air shipping (days)" hint="China → Bangladesh by air.">
+          <Field
+            label="Air shipping (days)"
+            hint="China → Dhaka by plane — the fast, expensive fallback; sets the air order-by date."
+          >
             <input
               type="number"
               min={0}

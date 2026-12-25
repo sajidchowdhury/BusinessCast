@@ -1,11 +1,57 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
 import { settingsFromRow } from "@/lib/settings";
-import { nextFestival, type FestivalKind } from "@/lib/festivals";
+import {
+  DEFAULT_CALENDAR_EVENTS,
+  demandFestivals,
+  loadCalendarEvents,
+  shutdownWindows,
+  type Festival,
+} from "@/lib/festivals";
 import { todayISO } from "@/lib/dates";
-import { buildTimeline } from "@/lib/timeline";
+import { buildTimeline, type ModeChain, type ShutdownWindow } from "@/lib/timeline";
 
 export const dynamic = "force-dynamic";
+
+const MAX_FESTIVALS = 6;
+
+const badgeClass: Record<ModeChain["status"], string> = {
+  Late: "bg-rose-50 text-rose-700 ring-1 ring-rose-200",
+  Urgent: "bg-amber-50 text-amber-700 ring-1 ring-amber-200",
+  "On time": "bg-teal-50 text-teal-700 ring-1 ring-teal-200",
+};
+
+function Countdown({ days }: { days: number }) {
+  return (
+    <span className="text-xs text-slate-500">
+      {days >= 0 ? `in ${days} day${days === 1 ? "" : "s"}` : `${Math.abs(days)} day${days === -1 ? "" : "s"} overdue`}
+    </span>
+  );
+}
+
+function ChainRow({ chain }: { chain: ModeChain }) {
+  return (
+    <div className="grid gap-2 border-t border-slate-100 py-3 first:border-t-0 sm:grid-cols-[7rem_1fr_auto] sm:items-center">
+      <span className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+        {chain.mode === "sea" ? "By sea" : "By air"}
+      </span>
+      <div className="flex flex-wrap items-baseline gap-x-2 gap-y-1">
+        <span className="text-sm font-semibold text-slate-800">
+          Order by {chain.orderDate}
+        </span>
+        <Countdown days={chain.daysToOrder} />
+        {chain.shutdownShiftDays > 0 && (
+          <span className="rounded bg-amber-50 px-1.5 py-0.5 text-[11px] font-medium text-amber-800 ring-1 ring-amber-200">
+            {chain.shutdownShiftDays} days earlier — factory closure
+          </span>
+        )}
+      </div>
+      <span className={`justify-self-start rounded-full px-3 py-1 text-xs font-semibold sm:justify-self-end ${badgeClass[chain.status]}`}>
+        {chain.status}
+      </span>
+    </div>
+  );
+}
 
 export default async function TimelinePage() {
   const supabase = await createClient();
@@ -40,84 +86,157 @@ export default async function TimelinePage() {
 
   const settings = settingsFromRow(data);
   const today = todayISO();
-  const festivals: Array<{ kind: FestivalKind; name: string; date: string }> = [
-    { kind: "eid_fitr", name: "Eid-ul-Fitr", date: settings.eidFitrDate },
-    { kind: "eid_azha", name: "Eid-ul-Azha", date: settings.eidAzhaDate },
-    { kind: "durga_puja", name: "Durga Puja", date: settings.durgaPujaDate },
-  ];
-  const target = nextFestival(today, festivals);
 
-  if (!target) {
+  // Festivals from the resolved calendar (global seed + owner overrides);
+  // the static-2025 + settings-2027 list is the fallback when 0007 is not run.
+  const calendar = await loadCalendarEvents(supabase);
+  const events = calendar.events.length > 0 ? calendar.events : DEFAULT_CALENDAR_EVENTS;
+  const festivals: Festival[] = demandFestivals(
+    calendar.events.length > 0 ? calendar.events : null,
+    settings,
+  );
+
+  // China factory closures (Phase 3 seed): CNY, Golden Weeks — any year,
+  // because an order window can cross a year boundary.
+  const shutdowns: ShutdownWindow[] = shutdownWindows(events).map((e) => ({
+    name: e.name,
+    startDate: e.startDate,
+    endDate: e.endDate,
+  }));
+
+  const upcoming = festivals
+    .filter((f) => f.date > today)
+    .sort((a, b) => a.date.localeCompare(b.date))
+    .slice(0, MAX_FESTIVALS);
+
+  if (upcoming.length === 0) {
     return (
       <section className="rounded-2xl border border-slate-200 bg-white p-6">
         <h1 className="text-lg font-bold">No upcoming festival</h1>
         <p className="mt-2 text-sm text-slate-600">
-          Add a future festival date in Settings to plan the order timeline.
+          Add a future festival date on the Calendar screen to plan the order
+          timeline.
         </p>
       </section>
     );
   }
 
-  const plan = buildTimeline(target.date, today, settings);
-  const badge =
-    plan.status === "Late"
-      ? "bg-rose-50 text-rose-700 ring-1 ring-rose-200"
-      : plan.status === "Urgent"
-        ? "bg-amber-50 text-amber-700 ring-1 ring-amber-200"
-        : "bg-teal-50 text-teal-700 ring-1 ring-teal-200";
+  const plans = upcoming.map((festival) => ({
+    festival,
+    plan: buildTimeline(festival.date, today, settings, shutdowns),
+  }));
 
   return (
     <div className="space-y-6">
       <header className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Timeline</h1>
-          <p className="mt-1 text-sm text-slate-600">
-            Work backwards from <strong>{target.name}</strong> ({target.date}) using the
-            lead times in Settings.
+          <p className="mt-1 max-w-3xl text-sm text-slate-600">
+            Work backwards from each festival to two order-by dates — sea and air —
+            using the lead times in Settings. When the production window overlaps a
+            Chinese factory closure (Chinese New Year, Golden Weeks), the order-by
+            date is pulled earlier and flagged; the tool will not pretend Chinese
+            factories work through their New Year.
           </p>
         </div>
         <Link
-          href={`/forecast?festival=${target.kind}`}
+          href="/settings"
           className="rounded-lg border border-slate-300 bg-white px-4 py-2 text-sm font-medium text-slate-700 hover:bg-slate-50"
         >
-          See order quantities
+          Lead-time settings
         </Link>
       </header>
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <div className="flex flex-wrap items-center gap-3">
-          <span className={`rounded-full px-3 py-1 text-xs font-semibold ${badge}`}>
-            {plan.status}
-          </span>
-          <p className="text-sm text-slate-600">
-            Order by <strong>{plan.orderDate}</strong> ·{" "}
-            {plan.daysToOrder >= 0
-              ? `${plan.daysToOrder} days from today`
-              : `${Math.abs(plan.daysToOrder)} days overdue`}
-            . Stock ready {plan.stockReadyDate}.
-          </p>
-        </div>
-      </section>
+      {calendar.missing && (
+        <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+          The calendar table is not in your database yet, so the built-in dates are
+          shown. Run supabase/migrations/0007_calendar_events.sql to edit them.
+        </p>
+      )}
 
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-base font-semibold">Order and delivery plan</h2>
-        <ol className="relative mt-5 space-y-6 border-l border-slate-200 pl-6">
-          {plan.steps.map((step) => (
-            <li key={step.label} className="relative">
-              <span className="absolute -left-[31px] top-1 h-3 w-3 rounded-full bg-teal-500 ring-4 ring-white" />
-              <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
-                {step.label}
+      {plans.map(({ festival, plan }) => (
+        <section
+          key={`${festival.kind}-${festival.date}`}
+          className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-base font-semibold">
+                {festival.name}{" "}
+                <span className="font-normal text-slate-500">· {festival.date}</span>
+              </h2>
+              <p className="mt-0.5 text-xs text-slate-500">
+                Goods on the shelf by {plan.stockReadyDate}. Sea order first — it is
+                the cheap default; air is the late fallback.
               </p>
-              <p className="mt-0.5 text-sm font-semibold text-slate-800">{step.date}</p>
-              <p className="mt-0.5 text-xs text-slate-500">{step.note}</p>
-            </li>
-          ))}
-        </ol>
-      </section>
+            </div>
+            <span className={`rounded-full px-3 py-1 text-xs font-semibold ${badgeClass[plan.status]}`}>
+              {plan.status}
+            </span>
+          </div>
+
+          <div className="mt-3">
+            <ChainRow chain={plan.chains.sea} />
+            <ChainRow chain={plan.chains.air} />
+          </div>
+
+          {(plan.chains.sea.warnings.length > 0 || plan.chains.air.warnings.length > 0) && (
+            <div className="mt-2 space-y-2">
+              {[plan.chains.sea, plan.chains.air]
+                .flatMap((c) => c.warnings)
+                .map((w, i) => (
+                  <p
+                    key={`${w.shutdownName}-${w.windowStart}-${i}`}
+                    className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800"
+                  >
+                    {w.message}
+                  </p>
+                ))}
+            </div>
+          )}
+
+          <details className="mt-3">
+            <summary className="cursor-pointer text-xs font-semibold text-slate-600">
+              Show both step-by-step chains
+            </summary>
+            <div className="mt-3 grid gap-6 lg:grid-cols-2">
+              {[plan.chains.sea, plan.chains.air].map((chain) => (
+                <div key={chain.mode}>
+                  <p className="text-xs font-semibold uppercase tracking-wide text-slate-500">
+                    {chain.mode === "sea" ? "Sea chain" : "Air chain"}
+                  </p>
+                  <ol className="relative mt-3 space-y-4 border-l border-slate-200 pl-5">
+                    {chain.steps.map((step) => (
+                      <li key={step.label} className="relative">
+                        <span className="absolute -left-[26px] top-1 h-2.5 w-2.5 rounded-full bg-teal-500 ring-4 ring-white" />
+                        <p className="text-[11px] font-semibold uppercase tracking-wide text-slate-500">
+                          {step.label}
+                        </p>
+                        <p className="text-sm font-semibold text-slate-800">{step.date}</p>
+                        <p className="text-xs text-slate-500">{step.note}</p>
+                      </li>
+                    ))}
+                  </ol>
+                </div>
+              ))}
+            </div>
+          </details>
+
+          <div className="mt-4">
+            <Link
+              href={`/forecast?festival=${festival.kind}`}
+              className="text-xs font-medium text-teal-700 hover:text-teal-800"
+            >
+              See order quantities for {festival.name} →
+            </Link>
+          </div>
+        </section>
+      ))}
 
       <p className="text-xs text-slate-500">
-        China factory closures and Bangladesh public holidays are not applied yet; the
-        Event &amp; Holiday Engine will skip them automatically.
+        Order-by dates come from your own Settings (production, customs, stock-ready,
+        sea and air days). Closure windows come from the Calendar screen and move the
+        deadlines earlier, never later.
       </p>
     </div>
   );
