@@ -84,6 +84,15 @@ npm run dev
 If you deploy on Vercel, make sure the build uses `npm install` (the default)
 so `dependencies` from `package.json` are installed before `next build`.
 
+## Import templates
+
+Purchase orders have their own sheet and template — three filled examples
+(ordered, shipped, received) plus a README explaining every column:
+
+[BusinessCast_Purchase_Orders_Template.xlsx](public/templates/BusinessCast_Purchase_Orders_Template.xlsx)
+
+Upload it from the Dashboard, under **Purchase orders (China shipments)**.
+
 ## Clean import template
 
 The original Excel files are complicated (paired Total rows, repeated headers,

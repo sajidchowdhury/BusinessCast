@@ -4,7 +4,6 @@ import { settingsFromRow } from "@/lib/settings";
 import { leadTimeReport, type PurchaseOrderLite } from "@/lib/forecast/in-transit";
 import type { PurchaseMode } from "@/lib/import/purchase-parser";
 import SettingsForm from "./settings-form";
-import PurchaseOrdersCard from "./purchase-orders";
 
 export const dynamic = "force-dynamic";
 
@@ -156,14 +155,9 @@ export default async function SettingsPage() {
         </section>
       )}
 
-      <PurchaseOrdersCard />
-      {poUnavailable && (
-        <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
-          Saving purchase orders needs one more migration. Run
-          supabase/migrations/0008_purchase_orders.sql in the Supabase SQL Editor, then
-          refresh this page.
-        </p>
-      )}
+      <p className="rounded-lg bg-slate-50 p-3 text-xs text-slate-600">
+        Purchase orders moved to the Dashboard, next to the other Excel imports.
+      </p>
     </div>
   );
 }

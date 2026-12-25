@@ -166,3 +166,27 @@ describe("parsePurchaseOrdersSheet", () => {
     expect(parsed!.invalid).toHaveLength(0);
   });
 });
+
+describe("the shipped purchase-orders template", () => {
+  it("parses cleanly with its three example rows", async () => {
+    // Guards the contract between the template file and this parser: if a
+    // header changes, this test fails instead of the owner's import.
+    const XLSX = await import("xlsx");
+    const { readFile } = await import("node:fs/promises");
+    const path = await import("node:path");
+    const file = path.join(process.cwd(), "public/templates/BusinessCast_Purchase_Orders_Template.xlsx");
+    const wb = XLSX.read(await readFile(file), { type: "buffer" });
+    const warnings: string[] = [];
+    const parsed = parsePurchaseOrdersSheet(
+      XLSX.utils.sheet_to_json(wb.Sheets["Purchases"], { header: 1, raw: true }),
+      warnings,
+    );
+    expect(warnings).toEqual([]);
+    expect(parsed).not.toBeNull();
+    expect(parsed!.invalid).toEqual([]);
+    expect(parsed!.orders).toHaveLength(3);
+    expect(parsed!.orders.map((o) => o.status)).toEqual(["ordered", "received", "shipped"]);
+    // Every example carries an ETA, which is what makes an open order count.
+    expect(parsed!.orders.every((o) => o.etaDate !== null)).toBe(true);
+  });
+});

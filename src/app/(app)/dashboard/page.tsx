@@ -1,6 +1,8 @@
 import { createClient } from "@/lib/supabase/server";
 import ImportHistory, { type ImportRecord } from "@/components/dashboard/import-history";
 import DashboardClient from "@/components/dashboard/dashboard-client";
+import PurchaseOrdersImport from "@/components/dashboard/purchase-orders-import";
+import PurchaseOrdersCard from "@/app/(app)/settings/purchase-orders";
 
 // The dashboard is an import hub, not a report. It used to sum every sales row
 // and every order row on each request — ~30 paginated round trips for a
@@ -58,6 +60,10 @@ export default async function DashboardPage() {
       </header>
 
       <DashboardClient hasData={hasData} />
+
+      <PurchaseOrdersImport />
+
+      <PurchaseOrdersCard />
 
       <ImportHistory imports={importRecords} />
 

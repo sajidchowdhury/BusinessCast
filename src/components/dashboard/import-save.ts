@@ -11,6 +11,7 @@ import {
   type ParsedOrderProduct,
   type ParsedSalesProduct,
 } from "@/lib/import/core";
+import type { ParsedPurchaseOrderRow } from "@/lib/import/purchase-parser";
 import { parseSalesSheet } from "@/lib/import/sales-parser";
 import { parseOrdersSheet } from "@/lib/import/order-parser";
 import {
@@ -541,3 +542,131 @@ export async function saveOrdersImport(input: OrdersSaveInput): Promise<SaveResu
 }
 
 export { matchExistingProduct, normalizeName, normalizePic };
+
+// ---------------------------------------------------------------------------
+// Purchase orders (migration 0008 + 0013): Excel import for China shipments.
+// POs never touch demand; they feed in-transit stock and lead-time learning.
+// ---------------------------------------------------------------------------
+
+export interface PurchaseOrdersSaveInput {
+  supabase: Supabase;
+  ownerId: string;
+  fileName: string;
+  fileHash: string;
+  sheetName: string;
+  /** Rows that parsed cleanly — the preview already showed the invalid ones. */
+  orders: ParsedPurchaseOrderRow[];
+  onProgress?: (done: { rows: number; units: number; products: number }) => void;
+}
+
+export interface PurchaseOrdersSaveResult {
+  importId: string;
+  saved: number;
+  units: number;
+  createdProducts: number;
+  /** POs skipped because their product could not be resolved. */
+  skipped: number;
+}
+
+/**
+ * Insert purchase orders from a parsed Purchases sheet. Products are matched
+ * by code (then name) and created when unknown, exactly like the orders
+ * import, so a PO for a new item does not need a product to exist first.
+ */
+export async function savePurchaseOrdersImport(
+  input: PurchaseOrdersSaveInput,
+): Promise<PurchaseOrdersSaveResult> {
+  const { supabase, ownerId } = input;
+
+  const { data: imp, error: impError } = await supabase
+    .from("imports")
+    .insert({
+      owner_id: ownerId,
+      kind: "purchases",
+      file_name: input.fileName,
+      file_hash: input.fileHash,
+      sheets: input.sheetName,
+      rows_ok: 0,
+      rows_skipped: 0,
+      total_units: 0,
+    })
+    .select("id")
+    .single();
+  if (impError) throw new Error(impError.message);
+  const importId = imp.id as string;
+
+  const existing = await fetchAllProducts(supabase);
+  const productIds = new Map<string, string>();
+  const toCreate: Array<{ index: number; payload: Record<string, unknown> }> = [];
+
+  input.orders.forEach((order, i) => {
+    const match = matchExistingProduct(
+      { name: order.name ?? order.code, picNo: null, code: order.code },
+      existing,
+    );
+    if (match) {
+      productIds.set(order.code, match.id);
+    } else {
+      toCreate.push({
+        index: i,
+        payload: {
+          owner_id: ownerId,
+          name: order.name || order.code,
+          code: order.code,
+          category: "Orders",
+          source: "orders",
+        },
+      });
+    }
+  });
+
+  let createdProducts = 0;
+  for (const group of chunks(toCreate, 250)) {
+    const { data, error } = await supabase
+      .from("products")
+      .insert(group.map((g) => g.payload))
+      .select("id");
+    if (error) throw new Error(error.message);
+    (data ?? []).forEach((row, k) => {
+      const order = input.orders[group[k].index];
+      productIds.set(order.code, row.id as string);
+    });
+    createdProducts += group.length;
+  }
+
+  const rows = input.orders.map((order) => ({
+    product_id: productIds.get(order.code),
+    ref: order.ref,
+    order_date: order.orderDate,
+    qty: order.qty,
+    mode: order.mode,
+    ship_date: order.shipDate,
+    eta_date: order.etaDate,
+    received_date: order.receivedDate,
+    status: order.status,
+    note: order.note,
+    import_id: importId,
+  }));
+
+  let saved = 0;
+  let skipped = 0;
+  let units = 0;
+  for (const group of chunks(rows, 250)) {
+    const usable = group.filter((r) => r.product_id);
+    skipped += group.length - usable.length;
+    if (usable.length === 0) continue;
+    const { error } = await supabase.from("purchase_orders").insert(usable);
+    if (error) throw new Error(error.message);
+    saved += usable.length;
+    units += usable.reduce((t, r) => t + (Number(r.qty) || 0), 0);
+    input.onProgress?.({ rows: saved, units, products: createdProducts });
+  }
+
+  const { error: updError } = await supabase
+    .from("imports")
+    .update({ rows_ok: saved, rows_skipped: skipped, total_units: units })
+    .eq("id", importId);
+  if (updError) throw new Error(updError.message);
+
+  return { importId, saved, units, createdProducts, skipped };
+}

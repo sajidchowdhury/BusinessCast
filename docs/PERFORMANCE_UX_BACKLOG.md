@@ -145,7 +145,7 @@ listed as item 5 below.
 
 ---
 
-## 4. Purchase orders: Excel import and a demo template — PLANNED
+## 4. Purchase orders: Excel import and a demo template — DONE
 
 **Diagnosis.** Purchase orders can only be typed one row at a time. There is a
 "Fill from sheet" button that reads a pasted sheet, but no file import and no
@@ -192,7 +192,7 @@ import already handles through the Closing Stock / Stock on Hand columns.
 | 2 | Products pagination + search | **Done** | — |
 | 2 | Forecast pagination + caching | **Done** | — |
 | 2 | Planner cache + pagination | **Done** | — |
-| 4 | Purchase-order Excel import + template | Then | 1–2 sessions |
+| 4 | Purchase-order Excel import + template | **Done** | — |
 | 3 | Make a new calendar kind forecastable | Backlog | 1 session |
 
 ## What not to do

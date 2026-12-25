@@ -28,7 +28,8 @@ export default function ImportHistory({ imports }: { imports: ImportRecord[] }) 
     setError(null);
     try {
       const supabase = createClient();
-      const table = rec.kind === "sales" ? "sales_rows" : "order_rows";
+      const table =
+        rec.kind === "sales" ? "sales_rows" : rec.kind === "purchases" ? "purchase_orders" : "order_rows";
 
       // How many of this import's rows still exist? A later import may have
       // replaced some of them, and the confirm text must not pretend otherwise.
@@ -81,7 +82,9 @@ export default function ImportHistory({ imports }: { imports: ImportRecord[] }) 
                   className={`mr-2 inline-block rounded px-1.5 py-0.5 text-[10px] font-semibold uppercase ${
                     rec.kind === "sales"
                       ? "bg-teal-100 text-teal-800"
-                      : "bg-indigo-100 text-indigo-800"
+                      : rec.kind === "purchases"
+                        ? "bg-amber-100 text-amber-800"
+                        : "bg-indigo-100 text-indigo-800"
                   }`}
                 >
                   {rec.kind}

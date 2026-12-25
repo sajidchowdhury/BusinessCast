@@ -49,8 +49,9 @@ the whole database (one query instead of ~30), Products pages 50 at a time and
 fetches sales rows only for the visible page (needs migration 0010), the
 calendar can create and delete events, the redundant current-stock card is off
 Settings, and Forecast and Planner serve 50 rows from caches that rebuild only
-after an import or a settings change (migrations 0011 and 0012). Next: the
-purchase-order Excel import and demo template.
+after an import or a settings change (migrations 0011 and 0012), and purchase
+orders import from Excel with a shipped demo template (migration 0013). The
+performance and UX backlog is complete.
 
 ### Highest-value data to add next (with the measured effect)
 
