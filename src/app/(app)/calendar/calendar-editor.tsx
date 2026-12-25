@@ -24,6 +24,8 @@ import { DEMAND_FESTIVAL_KINDS, ISLAMIC_KINDS } from "@/lib/festivals";
 export interface EditorRow {
   id: string | null;
   ownerId: string | null;
+  /** True when this owner row overrides a built-in seed row of the same bucket. */
+  isOverride?: boolean;
   region: "BD" | "CN";
   kind: string;
   name: string;
@@ -46,6 +48,34 @@ interface Draft {
 }
 
 type DirtyPatch = Partial<Draft>;
+
+interface NewEvent {
+  region: "BD" | "CN";
+  kind: string;
+  name: string;
+  startDate: string;
+  endDate: string;
+  preDays: string;
+  demandRelevant: boolean;
+  supplyRelevant: boolean;
+  shutdown: boolean;
+  note: string;
+}
+
+function emptyNewEvent(year: number): NewEvent {
+  return {
+    region: "BD",
+    kind: "",
+    name: "",
+    startDate: `${year}-01-01`,
+    endDate: `${year}-01-01`,
+    preDays: "0",
+    demandRelevant: true,
+    supplyRelevant: false,
+    shutdown: false,
+    note: "",
+  };
+}
 
 function toDraft(row: EditorRow): Draft {
   return {
@@ -100,6 +130,74 @@ export default function CalendarEditor({
   const [busyKey, setBusyKey] = useState<string | null>(null);
   const [error, setError] = useState<string | null>(null);
   const [notice, setNotice] = useState<string | null>(null);
+  const [adding, setAdding] = useState(false);
+  const [savingNew, setSavingNew] = useState(false);
+  // Defaults land in the year being viewed, so the new row is visible after save.
+  const [draftNew, setDraftNew] = useState<NewEvent>(() => emptyNewEvent(year));
+
+  function setNew<K extends keyof NewEvent>(key: K, value: NewEvent[K]) {
+    setDraftNew((prev) => ({ ...prev, [key]: value }));
+  }
+
+  /**
+   * Insert a brand-new event as an owner row. The resolver in
+   * src/lib/festivals.ts shows owner rows alongside the seed, so a new kind
+   * appears immediately; a new row in an existing (region, kind, year) bucket
+   * overrides the built-in one, exactly like an in-place edit.
+   */
+  async function addEvent() {
+    setError(null);
+    setNotice(null);
+    const kind = draftNew.kind.trim();
+    const name = draftNew.name.trim();
+    if (!kind || !name) {
+      setError("An event needs a kind (for example eid_fitr) and a display name.");
+      return;
+    }
+    if (!draftNew.startDate || !draftNew.endDate) {
+      setError("An event needs both a start and an end date.");
+      return;
+    }
+    if (draftNew.endDate < draftNew.startDate) {
+      setError("The end date is before the start date.");
+      return;
+    }
+    if (!/^[a-z0-9_]+$/.test(kind)) {
+      setError("Use lowercase letters, digits and underscores for the kind (for example eid_fitr).");
+      return;
+    }
+    setSavingNew(true);
+    try {
+      const supabase = createClient();
+      const {
+        data: { user },
+      } = await supabase.auth.getUser();
+      if (!user) throw new Error("Not signed in.");
+      const { error: insertError } = await supabase.from("calendar_events").insert({
+        owner_id: user.id,
+        region: draftNew.region,
+        kind,
+        name,
+        start_date: draftNew.startDate,
+        end_date: draftNew.endDate,
+        demand_relevant: draftNew.demandRelevant,
+        supply_relevant: draftNew.supplyRelevant,
+        shutdown: draftNew.shutdown,
+        pre_days: Math.max(0, Number(draftNew.preDays) || 0),
+        note: draftNew.note.trim() || null,
+        source: "owner added",
+      });
+      if (insertError) throw new Error(insertError.message);
+      setNotice(`${name} added for ${draftNew.startDate.slice(0, 4)}.`);
+      setDraftNew(emptyNewEvent(year));
+      setAdding(false);
+      router.refresh();
+    } catch (e) {
+      setError(e instanceof Error ? e.message : String(e));
+    } finally {
+      setSavingNew(false);
+    }
+  }
 
   const draftOf = (row: EditorRow): Draft => ({ ...toDraft(row), ...dirty[keyOf(row)] });
   const isChanged = (row: EditorRow): boolean => sameDraft(draftOf(row), toDraft(row)) === false;
@@ -197,7 +295,11 @@ export default function CalendarEditor({
         .eq("id", row.id)
         .eq("owner_id", user.id);
       if (deleteError) throw new Error(deleteError.message);
-      setNotice(`${row.name} reverted to the built-in date.`);
+      setNotice(
+        row.isOverride
+          ? `${row.name} reverted to the built-in date.`
+          : `${row.name} deleted — it was your own row, so nothing replaces it.`,
+      );
       router.refresh();
     } catch (e) {
       setError(e instanceof Error ? e.message : String(e));
@@ -219,6 +321,146 @@ export default function CalendarEditor({
       ) : null}
       {notice ? (
         <p className="rounded-xl border border-emerald-200 bg-emerald-50 p-3 text-xs text-emerald-700">{notice}</p>
+      ) : null}
+
+      {editable ? (
+        <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm">
+          <div className="flex flex-wrap items-center justify-between gap-3">
+            <div>
+              <h2 className="text-sm font-semibold">Add an event</h2>
+              <p className="text-xs text-slate-500">
+                A new festival, a new shutdown window, or a year the built-in calendar
+                does not cover yet.
+              </p>
+            </div>
+            <button
+              type="button"
+              onClick={() => {
+                setAdding((v) => !v);
+                setError(null);
+                setNotice(null);
+              }}
+              className="rounded-lg bg-teal-700 px-3 py-1.5 text-xs font-semibold text-white hover:bg-teal-800"
+            >
+              {adding ? "Close" : "Add event"}
+            </button>
+          </div>
+
+          {adding ? (
+            <div className="mt-4 space-y-3 border-t border-slate-100 pt-4">
+              <div className="grid grid-cols-2 gap-2 sm:grid-cols-4">
+                <label className="block text-[11px] text-slate-500">
+                  Region
+                  <select
+                    value={draftNew.region}
+                    onChange={(e) => setNew("region", e.target.value as "BD" | "CN")}
+                    className={`mt-1 ${inputCls}`}
+                  >
+                    <option value="BD">Bangladesh (demand)</option>
+                    <option value="CN">China (supply)</option>
+                  </select>
+                </label>
+                <label className="block text-[11px] text-slate-500">
+                  Kind
+                  <input
+                    type="text"
+                    value={draftNew.kind}
+                    placeholder="eid_fitr"
+                    onChange={(e) => setNew("kind", e.target.value)}
+                    className={`mt-1 ${inputCls}`}
+                  />
+                </label>
+                <label className="block text-[11px] text-slate-500 sm:col-span-2">
+                  Display name
+                  <input
+                    type="text"
+                    value={draftNew.name}
+                    placeholder="Eid-ul-Fitr"
+                    onChange={(e) => setNew("name", e.target.value)}
+                    className={`mt-1 ${inputCls}`}
+                  />
+                </label>
+                <label className="block text-[11px] text-slate-500">
+                  Start
+                  <input
+                    type="date"
+                    value={draftNew.startDate}
+                    onChange={(e) => setNew("startDate", e.target.value)}
+                    className={`mt-1 ${inputCls}`}
+                  />
+                </label>
+                <label className="block text-[11px] text-slate-500">
+                  End
+                  <input
+                    type="date"
+                    value={draftNew.endDate}
+                    min={draftNew.startDate}
+                    onChange={(e) => setNew("endDate", e.target.value)}
+                    className={`mt-1 ${inputCls}`}
+                  />
+                </label>
+                <label className="block text-[11px] text-slate-500">
+                  Pre-days
+                  <input
+                    type="number"
+                    min={0}
+                    value={draftNew.preDays}
+                    onChange={(e) => setNew("preDays", e.target.value)}
+                    className={`mt-1 ${inputCls}`}
+                  />
+                </label>
+                <label className="block text-[11px] text-slate-500">
+                  Note
+                  <input
+                    type="text"
+                    value={draftNew.note}
+                    onChange={(e) => setNew("note", e.target.value)}
+                    className={`mt-1 ${inputCls}`}
+                  />
+                </label>
+              </div>
+              <div className="flex flex-wrap gap-4 text-xs text-slate-700">
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={draftNew.demandRelevant}
+                    onChange={(e) => setNew("demandRelevant", e.target.checked)}
+                  />
+                  affects demand (forecast learns from it)
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={draftNew.supplyRelevant}
+                    onChange={(e) => setNew("supplyRelevant", e.target.checked)}
+                  />
+                  affects supply
+                </label>
+                <label className="flex items-center gap-1.5">
+                  <input
+                    type="checkbox"
+                    checked={draftNew.shutdown}
+                    onChange={(e) => setNew("shutdown", e.target.checked)}
+                  />
+                  factories closed
+                </label>
+              </div>
+              <button
+                type="button"
+                onClick={addEvent}
+                disabled={savingNew}
+                className="rounded-lg bg-teal-700 px-4 py-1.5 text-xs font-semibold text-white hover:bg-teal-800 disabled:opacity-50"
+              >
+                {savingNew ? "Adding…" : "Add this event"}
+              </button>
+              <p className="text-[11px] text-slate-500">
+                New rows are yours: they override the built-in calendar for that year
+                and can be deleted again. Only the three forecast kinds
+                (eid_fitr, eid_azha, durga_puja) are scored on the Forecast screen.
+              </p>
+            </div>
+          ) : null}
+        </section>
       ) : null}
 
       <div className="grid gap-6 lg:grid-cols-2">
@@ -475,7 +717,7 @@ function EventCard({
             disabled={busy}
             className="rounded-lg border border-slate-300 px-3 py-1 text-xs font-semibold text-slate-600 hover:border-red-400 hover:text-red-600 disabled:opacity-50"
           >
-            Revert to built-in
+            {row.isOverride ? "Revert to built-in" : "Delete"}
           </button>
         ) : null}
         {forecastable ? (

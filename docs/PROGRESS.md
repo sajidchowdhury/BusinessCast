@@ -42,6 +42,13 @@ The correction that matters: **audit D-1 is a data problem, not an estimator
 problem.** Monthly seasonality for festival months cannot be identified from
 24 months of history. More years is the fix.
 
+### Also done today: performance and UX round
+
+`docs/PERFORMANCE_UX_BACKLOG.md` tracks it. Done: the dashboard no longer sums
+the whole database (one query instead of ~30), the calendar can create and
+delete events, and the redundant current-stock card is off Settings. Next:
+pagination for Products, Forecast and Planner.
+
 ### Highest-value data to add next (with the measured effect)
 
 1. **Current stock now** — every order quantity currently assumes zero on hand.

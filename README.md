@@ -111,21 +111,29 @@ BusinessCast/
 ├── CLAUDE.md                     # rules Claude Code reads every session
 ├── docs/
 │   ├── SPEC.md                   # one short section per feature
-│   ├── PROGRESS.md               # current status (max 10 lines)
+│   ├── PROGRESS.md               # forecasting status and measured accuracy
+│   ├── PERFORMANCE_UX_BACKLOG.md # what is slow, what is missing, what is next
 │   └── SUPABASE_SETUP.md         # exact Supabase console steps
 ├── supabase/migrations/          # SQL with RLS, run in Supabase SQL editor
 ├── src/
 │   ├── app/
 │   │   ├── login/                # sign in + create account
 │   │   ├── business-setup/       # name, category, currency, supplier countries
-│   │   ├── dashboard/            # import hub, live totals, history + undo
+│   │   ├── dashboard/            # import hub and history + undo
 │   │   └── auth/callback/        # email confirmation code exchange
-│   ├── components/dashboard/     # upload wizard, animated numbers, import history
+│   ├── components/dashboard/     # upload wizard and import history
 │   ├── lib/import/               # pure Excel parsers, duplicate rules, save planning
 │   ├── lib/supabase/             # browser/server clients + env checks
 │   └── proxy.ts                  # session refresh + route protection (Next 16)
 └── data/                         # your Excel files - gitignored, never uploaded
 ```
+
+## Performance
+
+The dashboard is an import hub and makes **one** query. It used to sum every
+sales and order row on each request (~30 round trips), which is why it was slow.
+The Products, Forecast and Planner screens still load whole tables — that work
+is tracked in [docs/PERFORMANCE_UX_BACKLOG.md](docs/PERFORMANCE_UX_BACKLOG.md).
 
 ## Rules baked into this project
 

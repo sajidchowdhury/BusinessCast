@@ -5,7 +5,6 @@ import { leadTimeReport, type PurchaseOrderLite } from "@/lib/forecast/in-transi
 import type { PurchaseMode } from "@/lib/import/purchase-parser";
 import SettingsForm from "./settings-form";
 import PurchaseOrdersCard from "./purchase-orders";
-import Link from "next/link";
 
 export const dynamic = "force-dynamic";
 
@@ -165,21 +164,6 @@ export default async function SettingsPage() {
           refresh this page.
         </p>
       )}
-
-      <section className="rounded-2xl border border-slate-200 bg-white p-5 shadow-sm">
-        <h2 className="text-base font-semibold">Current stock (opening stock now)</h2>
-        <p className="mt-1 text-xs text-slate-500">
-          The dated stock count moved to the Planner screen, right under the buy
-          sheet it feeds — update the shelf count there and the plan picks it up
-          immediately.
-        </p>
-        <Link
-          href="/planner"
-          className="mt-3 inline-block rounded-lg bg-teal-700 px-4 py-2 text-sm font-semibold text-white hover:bg-teal-800"
-        >
-          Open the Planner
-        </Link>
-      </section>
     </div>
   );
 }

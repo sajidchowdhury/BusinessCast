@@ -41,9 +41,22 @@ export default async function CalendarPage({
   const cn = getEvents(yearEvents.filter((e) => e.region === "CN" && e.supplyRelevant));
   const shutdownCount = cn.filter((e) => e.shutdown).length;
 
+  // An owner row that shadows a built-in seed can be reverted; one the owner
+  // created from scratch can only be deleted. The editor labels the button
+  // accordingly.
+  const isOverride = (e: CalendarEvent): boolean =>
+    e.ownerId !== null &&
+    DEFAULT_CALENDAR_EVENTS.some(
+      (g) =>
+        g.region === e.region &&
+        g.kind === e.kind &&
+        g.startDate.slice(0, 4) === e.startDate.slice(0, 4),
+    );
+
   const rows: EditorRow[] = [...bd, ...cn].map((e) => ({
     id: e.id,
     ownerId: e.ownerId,
+    isOverride: isOverride(e),
     region: e.region,
     kind: e.kind,
     name: e.name,
