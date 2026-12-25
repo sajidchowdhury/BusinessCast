@@ -27,6 +27,15 @@
 - Auth hardening (step 1): done. Confirm password, friendly errors,
   PKCE callback hardening, proxy.ts per Next 16, logout everywhere.
 - Step 0 (SPEC Q&A): draft spec written, 10 questions pending.
+- Forecast audit: docs/FORECAST_AUDIT.md — every requirement (A–H) checked
+  against code; ~40–50% complete; critical gaps: no opening/closing/received
+  columns, no season×festival separation, one scored window per product.
+- Direction change (owner decision): festival-wise recommendations only, not
+  year-round. Full-year monthly grid deferred to backlog. New inputs agreed:
+  monthly opening/closing stock, current stock, purchase history, BD + China
+  festival calendars, sea/air lead times. Phased plan in
+  docs/FORECAST_ROADMAP.md (7 phases, tracking board with acceptance
+  criteria) — implementation starts at Phase 1 after owner approval.
 - Next: run migrations 0003 and 0004, save the business profile, import the
   real files or the clean template, check the dashboard totals (sales 1,359,613
   units), then Step 3.

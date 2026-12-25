@@ -1,0 +1,532 @@
+# BusinessCast — Festival-Wise Forecasting Roadmap
+
+Version: 1.0 · Date: 2026-12-26 · Status: PLANNED (nothing below has started)
+Companion docs: `docs/SPEC.md` (architecture) · `docs/FORECAST_AUDIT.md` (audit evidence for every claim here)
+
+**Agreed direction (owner decision, supersedes the audit's year-round plan):**
+BusinessCast gives **festival-wise order recommendations, one festival at a time** —
+not a year-round monthly forecast. The full-year monthly grid from the audit
+(items D-5, H3, H5) is **deferred to the backlog** (see §9). Everything in this
+plan serves one output:
+
+> Pick a festival (e.g. Eid-ul-Fitr 2027) → get a per-item buy sheet:
+> how much to order, by sea or by air, by which date, and why.
+
+This document is the tracking board. Tick the checkboxes as we go. Do not start
+a phase before its dependencies are done.
+
+---
+
+## 0. Status board
+
+| Phase | Deliverable | Depends on | Status |
+|---|---|---|---|
+| 1 | Stock & sales data foundation (opening / closing / received per month + current stock) | — | NOT STARTED |
+| 2 | Purchase history & in-transit shipments (China orders) | — | NOT STARTED |
+| 3 | Bangladesh + China festival calendar with real dates and durations | — | NOT STARTED |
+| 4 | Stockout detection & demand imputation | 1 | NOT STARTED |
+| 5 | Festival forecast engine v2 (season × festival separation, ranges) | 1, 3, 4 | NOT STARTED |
+| 6 | Sea/air order decision, China-shutdown-aware timeline | 2, 3, 5 | NOT STARTED |
+| 7 | Festival Planner screen + backtest & confidence report | 5, 6 | NOT STARTED |
+
+Phases 1, 2 and 3 are independent and can run in parallel. Phase 4 needs 1.
+Phases 5–7 are strictly sequential.
+
+---
+
+## 1. What we already have (verified, no guesswork)
+
+Good news first: the engine is **already festival-centric**, so this plan
+upgrades it — it does not replace it.
+
+- Per-product festival-window forecast exists: `src/lib/forecast/engine.ts →
+  computeForecast()` — median base (`baseDemand()`), festival index learned from
+  real past windows, growth, safety stock, order quantity, backtest MAPE,
+  confidence, full "Why?" explanation. Stockout months are censored
+  (`isCensored()`), never read as low demand.
+- Owner-scoped schema with RLS on every table (`supabase/migrations/0002,
+  0004, 0005`); `sales_rows` already carries `qty`, `stock_on_hand`, `stockout`.
+- Idempotent Excel import with preview, reasons for invalid rows, history and
+  undo (`src/lib/import/*`, `src/components/dashboard/import-save.ts`).
+- Settings persisted in `business_settings` (0005): safety-stock days, festival
+  window, growth, production / shipping / customs / stock-ready days, deposit %,
+  three 2027 festival dates.
+- UI shell with dashboard, products (ABC), forecast, calendar, timeline,
+  settings (`src/app/(app)/`, `src/components/app-shell.tsx`).
+- 57 passing tests in 6 files; typecheck and build green.
+
+**What it cannot do yet (from the audit, all verified against code):**
+
+- No columns for opening stock / closing stock / received qty — your monthly
+  stock data physically cannot be stored (`sales_rows` has only the
+  `stock_on_hand` snapshot from migration 0004).
+- No "stock right now" input with a date (the engine borrows the old order
+  file's `actual` kind as a snapshot — ambiguous, see audit problem 8).
+- No purchase-order record: the imported China list (`order_rows`, kinds
+  projected / order / will_receive / actual) has no order dates, no sea/air
+  mode, no ETA — so nothing measures lead time and nothing says what is
+  in transit.
+- Calendar is 3 festival kinds with dates only (`src/lib/festivals.ts →
+  FESTIVALS`): no Ramadan, no durations, no seasons, and **no China calendar
+  at all** — `src/lib/timeline.ts → buildTimeline()` says so in its own header
+  comment ("China factory closures and Bangladesh holidays are not applied yet").
+- One `shipping_days` setting — sea and air are not separable (0005 line 17).
+- Festival index conflates season and festival (audit problem 3): if Eid-ul-Azha
+  slides May→June the learned ratio mixes both effects.
+- Backtest scores exactly one window per product with no baseline comparison
+  (audit problem 5) — accuracy claims are thin.
+
+---
+
+## 2. Your 7 inputs → exactly where they land
+
+(Your list had 1–6 plus 8; renumbered here as 7 inputs.)
+
+| # | Input | How you enter it in the software | Stored in | Used by |
+|---|---|---|---|---|
+| 1 | Opening stock of each month, per item | Import Template v2 — "Sales & Stock" sheet, new column (same import wizard as today) | `sales_rows.opening_stock` (migration 0006) | Phases 1, 4, 5 |
+| 2 | Closing stock of each month, per item | Same sheet, new column | `sales_rows.closing_stock` | Phases 1, 4 |
+| 3 | Opening stock now (current on-hand) | Quick-entry table on the Planner screen, or a bulk sheet in the template; saved with an as-of date | new `stock_snapshots` table (0006) | Phases 5, 6, 7 |
+| 4 | Item-wise monthly sales | Already works today (import wizard) | `sales_rows.qty` | Phases 4, 5 |
+| 5 | Item-wise purchase history (sparse for now) | New "Purchases" sheet in the template or manual PO entry: order date, qty, sea/air, ETA, received date | new `purchase_orders` table (0008) | Phases 2, 6 |
+| 6 | Festival calendar — planning year AND running year, Bangladesh + China | Pre-seeded 2025–2028, editable every year on the Calendar screen (moon-sighting corrections) | new `calendar_events` table (0007) | Phases 3, 5, 6 |
+| 7 | Normal China lead time by sea and by air | Settings screen: two new fields (sea days, air days) replacing the single shipping-days field | `business_settings.sea_shipping_days`, `.air_shipping_days` (0009) | Phase 6 |
+
+The old `order_rows` table (your current China Excel file) stays exactly as it
+is — untouched. `purchase_orders` is the going-forward home for real purchase
+history. The China list is **never** demand (audit F8 verified this in code; we
+keep it true).
+
+---
+
+## 3. Data reality and honest limits (stated up front, never hidden)
+
+1. **History is 24 months** (2025-01 … 2026-12, 496 products, 1,359,613 units).
+   Each festival kind has been seen **twice**. Every uplift factor therefore
+   rests on 1–2 observations — the UI will always show a range (P50 / P90),
+   never a single confident number, and confidence caps honestly.
+2. **The order file's "Actual" column is empty.** Until you record received
+   dates on real purchase orders, lead-time learning cannot start; Phase 6
+   works from your Settings numbers and says so.
+3. **Reconciliation will expose data problems.** Once opening / closing /
+   received are imported, months that do not balance
+   (Expected Closing = Opening + Received − Sales + Adjustments) will be listed
+   openly in the import preview — flagged, never silently fixed, never blocking.
+4. **Islamic dates move with the moon.** Seeded 2027 dates (Eid-ul-Fitr ≈
+   2027-03-10, Eid-ul-Azha ≈ 2027-05-17) are best-known estimates; the calendar
+   is user-editable by design and the engine re-runs on the corrected dates.
+5. **496 products, thin data each.** The Planner will lead with ABC-A items;
+   sparse products fall back to pooled festival evidence (§6, step 2) and are
+   labelled as such.
+
+---
+
+## 4. How the festival recommendation will be computed (math spec)
+
+For product `i` and festival `F` with date `d`, window
+`W = [d − pre_days(F), d + post_days(F)]` (Ramadan-linked festivals: the window
+starts at Ramadan start; otherwise the settings window applies). Windows are
+matched to history **relative to the festival date**, not by calendar-month
+equality, so a festival that slides months still matches its past occurrences.
+
+```
+1. Season index per calendar month m (clean months only = not censored, not
+   inside any festival window):
+     s[i][m] = median(sales of clean month-type m) / B[i]
+     shrunk toward 1 by evidence: weight = n / (n + 2)
+   B[i] = overall clean monthly median for product i.
+
+2. Festival uplift, measured WITHIN season (per past occurrence o of F):
+     u[i][o] = actual demand in window o / expected clean-season demand
+               over the same window (B[i] × s[m] × window length)
+     u[i]    = shrink(mean(u[i][o]), n / (n + 1)), clamped to [0.5, 3]
+   Fallback for products with < 2 usable windows: pooled uplift across all
+   products for that festival kind (496 products ⇒ strong evidence), flagged
+   `pooled` in the explanation. Because u is measured against the season index,
+   a festival that moves seasons transfers only the festival effect — this is
+   the interaction fix (audit D-3).
+
+3. Trend (optional, damped):
+     g[i] = Theil–Sen slope on annual clean medians, damped, clamped
+     [-30%, +50%]; the manual growth_percent setting overrides only when
+     learned evidence < 2 years.
+
+4. Forecast:
+     P50[i][F] = B_daily[i] × Σ over months in W of ( s[i][m] × days of W
+                 in that month ) × u[i] × (1 + g[i])
+     P90[i][F] = P50 × (1 + spread), spread = max(0.25, observed variance of u)
+     → the buy sheet shows both; P90 is the "zero-stockout" quantity.
+
+5. Recommendation:
+     order[i][F]      = max(0, P50 + safety − current_stock
+                            − in_transit_arriving_before(end of W))
+     order_P90[i][F]  = max(0, P90 + safety − current_stock − in_transit)
+     in_transit comes ONLY from purchase_orders with ETA ≤ end of W (Phase 2);
+     the China list never enters this arithmetic.
+
+6. Order-by dates, both modes (Phase 6):
+     need_by         = d − stock_ready_days
+     order_by(mode)  = need_by − customs_days − shipping_days(mode)
+                       − production_days
+     then shifted EARLIER by any Chinese shutdown days that overlap
+     [order_by, need_by] (Chinese New Year, Golden Weeks).
+```
+
+Every number in the buy sheet links to its "Why?" breakdown — base, season,
+uplift (pooled or own), trend, safety, stock, in-transit, dates — exactly the
+explanation pattern the forecast page already has.
+
+**Why both calendars matter — worked example (illustrative numbers, defaults
+from 0005; the app computes with your real settings):**
+
+Eid-ul-Fitr 2027 ≈ Mar 10; Ramadan starts ≈ Feb 8. Goods must be on the shelf
+Feb 24 (14 stock-ready days). Working backwards with customs 7d, sea ≈ 35d
+(you will set the real value — the current default of 20 is optimistic for
+Chittagong), production 30d:
+
+| Chain step | Sea | Air (≈7d) |
+|---|---|---|
+| Goods on shelf (need by) | Feb 24 | Feb 24 |
+| Arrive port / airport | Feb 17 | Feb 17 |
+| Ship by | Jan 13 | Feb 10 |
+| Production done by | Jan 13 | Feb 10 |
+| **Order by** | **≈ Dec 14** | **≈ Jan 11** |
+
+Chinese New Year 2027 falls on **Feb 6**; factories typically close ≈ Jan 25 –
+Feb 22 and vessel space crunches in the 2–3 weeks before. The sea chain above
+already clears it (production done Jan 13), but the air chain's production
+window (Jan 11 → Feb 10) **collides with the shutdown** — Phase 6 flags exactly
+this and shifts the deadline earlier. Without the China calendar the tool would
+happily recommend an order date that Chinese factories cannot honour. If your
+real sea lead time is ~35 days, the Eid-ul-Fitr 2027 sea deadline lands around
+mid/late December — i.e. effectively **now**, which is why this plan puts the
+calendar and lead times early.
+
+---
+
+## 5. The phases
+
+### Phase 1 — Stock & sales data foundation (inputs 1, 2, 3, 4)
+
+**Goal:** the system can store and validate the monthly stock data you already
+keep in your workbook, plus today's stock.
+
+Tasks:
+- [ ] Migration `0006_stock_movements.sql`: add to `sales_rows`
+      `opening_stock integer`, `stock_received integer`,
+      `closing_stock integer`, `other_adjustments integer default 0`,
+      `data_quality text default 'ok'` ('ok' | 'reconciles' | 'discrepancy' |
+      'missing'); add `unit text` to `products`; create `stock_snapshots`
+      (owner_id, product_id, qty, as_of_date, note) with owner-only RLS +
+      grants (pattern of 0003/0005). No column is dropped; `stock_on_hand`
+      stays for backward compatibility.
+- [ ] Extend the import template (script: `/home/z/my-project/scripts/
+      build_import_template.py`) — "Sales & Stock" sheet gains Opening,
+      Received, Closing, Adjustments columns; new "Current Stock" sheet.
+      Regenerate `public/templates/BusinessCast_Import_Template.xlsx`.
+- [ ] `src/lib/import/template-parser.ts → parseSales()`: read the new columns
+      (blank = null, 0 = zero); reconciliation check per row
+      (closing ≈ opening + received − sales + adjustments, tolerance for rounding)
+      → `data_quality` per row; discrepancy list rendered in the import preview
+      (never blocks, never auto-corrects).
+- [ ] Month continuity validator before insert (audit D-2): build the month
+      range between min and max imported month; missing months stored with
+      `qty = 0, data_quality = 'missing'` for the template path (where the
+      README says use 0); for legacy files show "N months missing between X
+      and Y" as a warning the user must acknowledge.
+- [ ] "Current Stock" quick-entry: editable table on the Planner screen
+      (Phase 7 hosts it; temporary home on Settings until then) + bulk sheet
+      import; saves with today's date as `as_of_date`.
+- [ ] Engine input gains `opening/closing/received` passthrough (no behaviour
+      change yet) and reads current stock from `stock_snapshots` when present,
+      falling back to the old `order_rows kind='actual'` snapshot (audit
+      problem 8 stays safe until Phase 2 removes the ambiguity).
+- [ ] Tests: reconciliation arithmetic (clean / bad / blank rows), continuity
+      validator, snapshot round-trip; all 57 existing tests keep passing.
+
+**Files:** migration 0006; `template-parser.ts`; `src/lib/import/core.ts`;
+`src/components/dashboard/import-save.ts`; template builder script;
+`src/lib/forecast/engine.ts` (types only); Settings page.
+**Depends on:** —
+**Done when:** a real month of your workbook (opening / closing / received per
+item) imports with `data_quality` set correctly, one deliberately broken row
+shows up in the preview with its reason, and today's stock is saved and visible.
+
+### Phase 2 — Purchase history & in-transit shipments (input 5)
+
+**Goal:** every China order is a record with dates and mode; the tool knows
+what is in transit and learns real lead times — and the China list stays
+strictly out of demand.
+
+Tasks:
+- [ ] Migration `0008_purchase_orders.sql`: table `purchase_orders`
+      (owner_id, product_id, ref, order_date, qty, mode 'sea'|'air',
+      ship_date, eta_date, received_date, status 'ordered'|'shipped'|'received'
+     |'cancelled', note) with owner-only RLS + grants.
+- [ ] "Purchases" import sheet in the template + parser; manual add/edit rows
+      in UI (sparse history is fine — five rows are enough to start).
+- [ ] In-transit computation: `src/lib/forecast/in-transit.ts →
+      arrivingBefore(date)` = open POs (status ordered/shipped) with
+      eta_date ≤ date, per product. This — never `order_rows.projected` — feeds
+      the recommendation arithmetic.
+- [ ] Lead-time learning report: for POs with order_date + received_date,
+      actual days vs Settings days; shown on Settings as "your last 5 sea
+      orders averaged 38 days (setting: 35)". Learning only reports; it does
+      not overwrite user settings.
+- [ ] Dashboard honesty fix (audit D-8): split the "Order-list units" card
+      into "Planned procurement (projected + order)" and "Stock on hand" so the
+      China projection is never displayed next to sales.
+- [ ] Tests: arrivingBefore with mixed statuses/dates; lead-time report math.
+
+**Files:** migration 0008; `template-parser.ts`; new
+`src/lib/forecast/in-transit.ts`; `src/app/(app)/settings`; dashboard page.
+**Depends on:** — (independent of Phase 1)
+**Done when:** a PO with order date, sea mode and ETA is imported, appears as
+in-transit in a unit-tested query, and the dashboard no longer mixes projected
+procurement with stock.
+
+### Phase 3 — Bangladesh + China festival calendar (input 6)
+
+**Goal:** one editable calendar covering the running year and the planning
+year, both countries, real dates and durations — demand events for Bangladesh,
+supply events for China.
+
+Tasks:
+- [ ] Migration `0007_calendar_events.sql`: table `calendar_events`
+      (owner_id nullable — global seed rows plus owner overrides, region
+      'BD'|'CN', kind, name, start_date, end_date, demand_relevant boolean,
+      supply_relevant boolean, shutdown boolean, source, note) with RLS:
+      owners read global rows, owner rows override by (region, kind, start_date).
+- [ ] Seed 2025–2028. Bangladesh: Ramadan (start/end, ≈29–30 days),
+      Eid-ul-Fitr, Eid-ul-Azha, Durga Puja (incl. Lakshmi Puja), Pohela
+      Boishakh (Apr 14 fixed), Eid-e-Miladunnabi, Shab-e-Barat, Ashura,
+      Victory Day, Independence Day, Language Martyrs' Day; seasons
+      summer Mar–Jun, monsoon Jun–Oct, winter Nov–Feb. China: Chinese New Year
+      (2027-02-06) **with shutdown window ≈ Jan 25 – Feb 22**, National Day
+      Golden Week Oct 1–8 (shutdown), Labour Day Golden Week May 1–5,
+      Mid-Autumn; marked `shutdown` where factories close.
+- [ ] `src/lib/festivals.ts` becomes DB-backed with the static list as
+      fallback (offline/test), gains `getEvents(year, region)` and per-event
+      `pre_days` / `duration`; `PLANNING_FESTIVALS` migrates to calendar rows.
+- [ ] Calendar screen: two-region view (BD demand events, China supply
+      events), year switcher 2025–2028, inline date/duration editing with
+      "confirm after moon sighting" hint; edits are owner rows.
+- [ ] Every demand event carries `pre_days` so windows match history
+      relative to the festival date (Ramadan-linked: window starts at Ramadan
+      start, not a fixed N days).
+- [ ] Tests: event resolution for the Eid month shift 2025 → 2027; shutdown
+      windows exposed for Phase 6; static fallback still passes existing tests.
+
+**Files:** migration 0007; `src/lib/festivals.ts`; calendar page;
+`src/app/(app)/calendar`; seed SQL.
+**Depends on:** — (independent; start in parallel with 1–2)
+**Done when:** the calendar screen shows Ramadan + both Eids + Puja + Pohela
+Boishakh for BD and CNY/Golden Weeks for CN across 2025–2028, and editing the
+2027 Eid date updates the countdown and forecast selector immediately.
+
+### Phase 4 — Stockout detection & demand imputation
+
+**Goal:** a censored month is recognised from your stock data, its demand is
+estimated separately, and observed sales are never overwritten.
+
+Tasks:
+- [ ] `src/lib/forecast/imputation.ts` (new, pure functions): classify each
+      product-month as `clean` / `censored` / `likely-partial`:
+      censored = manual `stockout` flag OR `closing_stock = 0`;
+      likely-partial = closing stock below ~1 day of typical sales with no
+      receipts that month (flagged, sales kept as observed).
+- [ ] Imputed demand for censored months = seasonal-typical expectation
+      (month-type median from clean months, pooled across products when the
+      product's own evidence < 2). Stored as a derived series
+      (`imputed_qty` computed at read time — no sales row is ever modified).
+- [ ] Engine base and festival windows switch from excluding censored months
+      to using the imputed series for them (the audit's B7 gap: observed vs
+      estimated demand become two explicit series).
+- [ ] Censoring report per product: "3 of 24 months censored (12%)" on the
+      products page and in "Why?".
+- [ ] Tests: closing=0 detection, likely-partial heuristic, imputation
+      stability, no-lookahead (imputation for month t uses only months ≤ t
+      plus same-month-type history).
+
+**Files:** new `src/lib/forecast/imputation.ts`; `engine.ts` (`isCensored()`,
+`baseDemand()`, window assembly); products page.
+**Depends on:** Phase 1 (needs real closing-stock data).
+**Done when:** a product that sold zero for a month with closing stock 0 shows
+"censored — demand estimated at N" instead of dragging the base down, and the
+report states the censor share honestly.
+
+### Phase 5 — Festival forecast engine v2 (season × festival separation)
+
+**Goal:** the festival recommendation survives a festival moving between
+seasons, with honest ranges.
+
+Tasks:
+- [ ] `src/lib/forecast/season.ts` (new, pure): month-of-year index with
+      shrinkage (§4 step 1); festival months and censored months excluded from
+      the season estimate.
+- [ ] `engine.ts`: uplift measured within-season (§4 step 2), clamp [0.5, 3]
+      kept; insufficient-evidence fallback to the current combined index with
+      `evidence: 'insufficient'` in the explanation (audit D-3 contract).
+- [ ] Pooled first-window evidence (audit D-7): products with no usable prior
+      window borrow the pooled festival-kind ratio, flagged `pooled`.
+- [ ] Damped trend term (§4 step 3) with evidence gate; manual growth
+      setting wins when learned evidence is thin.
+- [ ] P50 / P90 range output (§4 step 4) with spread floor 25%; confidence
+      rules unchanged but now able to reach High with pooled windows marked.
+- [ ] The output remains **festival-window only** — no monthly grid is
+      generated anywhere (scope decision at the top of this document).
+- [ ] Tests: synthetic 3-year series where Eid moves Feb→Jul must yield the
+      same festival uplift and a different seasonal profile; shrinkage tests;
+      pooled-flag tests; all 57 existing tests keep passing.
+
+**Files:** new `src/lib/forecast/season.ts`; `engine.ts`; forecast page
+(range columns + pooled badge in "Why?").
+**Depends on:** Phases 1, 3, 4.
+**Done when:** the moving-festival test passes; the forecast table shows P50
+and P90 with a "Why?" that names base, season, uplift (own or pooled), trend
+and evidence counts.
+
+### Phase 6 — Sea/air order decision & China-aware timeline (inputs 6, 7)
+
+**Goal:** the buy sheet says *order by which date, by sea or air*, and refuses
+to pretend Chinese factories work through Chinese New Year.
+
+Tasks:
+- [ ] Migration `0009_settings_lead_times.sql`: `business_settings` gains
+      `sea_shipping_days`, `air_shipping_days` (defaults 35 / 7), keeps
+      `shipping_days` for compatibility until the UI migration is done;
+      Settings screen gets the two fields with plain-English hints.
+- [ ] `src/lib/timeline.ts → buildTimeline()`: dual-mode plan — two chains
+      (sea / air) per festival; removes the "not applied yet" limitation from
+      its header comment by applying shutdown shifts from `calendar_events`
+      (§4 step 6): any Chinese shutdown overlapping [order_by, need_by] shifts
+      the deadline earlier and raises a warning.
+- [ ] Timeline page: per-festival countdown with both order-by dates, status
+      On time / Urgent / Late per mode, collision warnings ("production window
+      overlaps CNY closure — order by Dec 14 instead of Jan 11").
+- [ ] Recommendation timing: `order[i][F]` from Phase 5 + in-transit from
+      Phase 2 + order-by dates combined into one planner payload
+      (`src/lib/forecast/planner.ts`, pure function, unit-tested).
+- [ ] Tests: dual chain math; shutdown shift (CNY 2027 example from §4 must
+      reproduce); planner payload integration with mocked calendar + POs.
+
+**Files:** migration 0009; `timeline.ts`; `settings.ts`; new
+`src/lib/forecast/planner.ts`; timeline and settings pages.
+**Depends on:** Phases 2, 3, 5.
+**Done when:** for Eid-ul-Fitr 2027 the tool shows a sea order-by around mid
+December 2026 and an air alternative, with the CNY collision warning, computed
+from your own lead-time settings.
+
+### Phase 7 — Festival Planner screen + backtest & confidence
+
+**Goal:** one screen the business runs on, and an honest accuracy report
+behind it.
+
+Tasks:
+- [ ] `src/app/(app)/planner`: festival selector (from the calendar) →
+      per-item table: P50 / P90, current stock, in-transit, recommended order,
+      zero-stockout order, order-by sea / air, risk badges (stockout risk,
+      leftover risk), confidence, "Why?" row expansion; search/sort; ABC-A
+      items first; censor-share and data-quality badges inline.
+- [ ] Current-stock quick entry lives here (Phase 1's temporary Settings home
+      moves in) with the as-of date shown on the sheet.
+- [ ] Export: the buy sheet as .xlsx via the already-bundled SheetJS
+      (no new dependency) — same numbers as the screen, totals row included.
+- [ ] Backtest report (audit D-6 adapted to festivals): leave-one-festival-out
+      across past windows; models: engine v2, seasonal naive (same festival
+      window last year), 3-month moving average; metrics MAE / WAPE / MAPE
+      with a `max(actual, 1)` floor; per-product skill; products where the
+      naive baseline wins are listed and the UI says so.
+- [ ] Confidence & limitations panel: data coverage (months, censored share),
+      windows scored, pooled usage, and the standing statement that each
+      festival has been seen ≤ 2 times.
+- [ ] Tests: export totals match screen numbers; backtest metrics unit tests;
+      baseline-beats-model case renders the honest verdict.
+
+**Files:** new `(app)/planner/page.tsx` + components; new
+`src/lib/forecast/backtest.ts`; export lib; app-shell nav entry.
+**Depends on:** Phases 5, 6.
+**Done when:** you can pick Eid-ul-Fitr 2027, see a per-item buy sheet for all
+ABC-A items, export it to Excel, and the backtest report states plainly where
+the engine beats last-year-copy and where it does not.
+
+---
+
+## 6. Definition of done for the whole plan
+
+A user flow with no dead ends: import a month of stock → save today's stock →
+confirm the 2027 calendar → open Planner → pick Eid-ul-Fitr 2027 → read a
+per-item recommendation with ranges, dates and reasons → export the buy sheet.
+Behind it: reconciliation warnings for bad months, censored months estimated
+not ignored, in-transit from real POs, China shutdowns respected, and a
+backtest that admits where a simple baseline wins.
+
+---
+
+## 7. Guardrails (unchanged from the audit — restated because they bind every phase)
+
+1. No rebuild. Every phase extends existing files and conventions (pure
+   functions + tests); `engine.ts` keeps its structure.
+2. China purchase data (`order_rows`, `purchase_orders`) never enters demand
+   arithmetic — only in-transit and lead-time learning.
+3. A censored month is never read as low demand; imputed demand lives beside
+   observed sales and never overwrites them.
+4. No schema change without a numbered migration; every new table is
+   owner-scoped with RLS and grants (0003 pattern).
+5. No new heavy dependencies (SheetJS is already in the repo; no ML/chart
+   libraries; no deep learning anywhere, ever).
+6. Every engine change ships with unit tests; the existing suite must stay
+   green before each phase is marked done.
+7. Data limitations are stated in the UI, not hidden; ranges over false
+   precision, always.
+8. `data/` and `.env.local` never enter git.
+
+---
+
+## 8. What you can do now (owner checklist, no code needed)
+
+- [ ] Send the monthly stock workbook (opening / closing / received per item
+      per month) — even a photo-quality structure first; the Phase 1 template
+      will match your columns.
+- [ ] Write down your real lead times: order → goods on shelf, for sea and for
+      air, and customs days.
+- [ ] Start recording China POs from today: date, items, qty, mode, ETA.
+      Five orders are enough to begin learning.
+- [ ] Note any months you know you were out of stock (the stockout flag).
+- [ ] After moon sighting, confirm the 2027 festival dates; we pre-fill
+      estimates.
+- [ ] (Optional) product categories — they let sparse products borrow seasonal
+      evidence from their category.
+
+---
+
+## 9. Explicitly deferred (backlog — do not build now)
+
+- Year-round monthly forecast grid and annual totals (audit D-5, H3, H5) —
+  revisit only after the festival planner is in daily use.
+- Full Bangla-calendar arithmetic (audit C2) — Gregorian dates with editable
+  corrections cover the need.
+- SARIMAX / regression / ML comparisons — n ≈ 24 months per product; the
+  pooled seasonal-event model with shrinkage is the right family (audit F6).
+- Price / revenue fields, supplier-level settings, multi-warehouse, per-product
+  lead times, forecast-result persistence table (`forecast_results`).
+- Any "AI" layer on top of the forecast — all math is plain, explainable code.
+
+---
+
+## 10. Open questions (non-blocking; answer whenever convenient)
+
+1. Is `stock_on_hand` in your current imports the month-end closing stock, or
+   a mid-month count? Phase 1 needs the answer to map columns.
+2. Do you track shrinkage/adjustments anywhere, or should the Adjustments
+   column default to 0 and the reconciliation report absorb the difference?
+3. Purchase history: recorded per order date or per receipt? (The schema
+   stores both; we want to know what your sheets actually contain.)
+4. Which products are ABC-A to you? (The Planner leads with them; if you have
+   a list, Phase 7 will pre-sort by it.)
+
+---
+
+*Tracking rule: tick a checkbox only when its "Done when" criteria are met and
+the full test suite passes. The audit (`docs/FORECAST_AUDIT.md`) remains the
+evidence base for every current-state claim in this document.*
