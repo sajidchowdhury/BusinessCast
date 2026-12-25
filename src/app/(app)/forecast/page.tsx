@@ -20,6 +20,7 @@ import {
   openWithoutEta,
   type PurchaseOrderLite,
 } from "@/lib/forecast/in-transit";
+import { buildPooledMonthRatios } from "@/lib/forecast/imputation";
 import AnimatedNumber from "@/components/dashboard/animated-number";
 import ForecastTable from "@/components/forecast/forecast-table";
 
@@ -252,31 +253,43 @@ export default async function ForecastPage({
   const poUndated = openWithoutEta(purchaseOrders);
   const undatedUnits = [...poUndated.values()].reduce((t, q) => t + q, 0);
 
+  // Histories first, so the pooled month-type ratios can be computed once
+  // across all products (Phase 4: censored months are estimated from similar
+  // clean months; products with thin own evidence borrow the pooled shape).
+  const histories = new Map<string, SalesPoint[]>();
+  for (const product of products) {
+    histories.set(
+      product.id,
+      (salesByProduct.get(product.id) ?? [])
+        .map((row) => ({
+          month: String(row.month).slice(0, 7),
+          qty: Number(row.qty) || 0,
+          stockout: Boolean(row.stockout),
+          stockOnHand:
+            row.stock_on_hand === null || row.stock_on_hand === undefined
+              ? null
+              : Number(row.stock_on_hand),
+          openingStock:
+            row.opening_stock === null || row.opening_stock === undefined
+              ? null
+              : Number(row.opening_stock),
+          stockReceived:
+            row.stock_received === null || row.stock_received === undefined
+              ? null
+              : Number(row.stock_received),
+          closingStock:
+            row.closing_stock === null || row.closing_stock === undefined
+              ? null
+              : Number(row.closing_stock),
+          dataQuality: (row.data_quality as SalesPoint["dataQuality"]) ?? null,
+        }))
+        .sort((a, b) => a.month.localeCompare(b.month)),
+    );
+  }
+  const pooledMonthRatios = buildPooledMonthRatios([...histories.values()]);
+
   const results: ForecastResult[] = products.map((product) => {
-    const history: SalesPoint[] = (salesByProduct.get(product.id) ?? [])
-      .map((row) => ({
-        month: String(row.month).slice(0, 7),
-        qty: Number(row.qty) || 0,
-        stockout: Boolean(row.stockout),
-        stockOnHand:
-          row.stock_on_hand === null || row.stock_on_hand === undefined
-            ? null
-            : Number(row.stock_on_hand),
-        openingStock:
-          row.opening_stock === null || row.opening_stock === undefined
-            ? null
-            : Number(row.opening_stock),
-        stockReceived:
-          row.stock_received === null || row.stock_received === undefined
-            ? null
-            : Number(row.stock_received),
-        closingStock:
-          row.closing_stock === null || row.closing_stock === undefined
-            ? null
-            : Number(row.closing_stock),
-        dataQuality: (row.data_quality as SalesPoint["dataQuality"]) ?? null,
-      }))
-      .sort((a, b) => a.month.localeCompare(b.month));
+    const history = histories.get(product.id) ?? [];
 
     const orders = ordersByProduct.get(product.id) ?? [];
     const actualRows = orders
@@ -325,6 +338,7 @@ export default async function ForecastPage({
       currentStock,
       arrivingStock,
       costPrice: product.cp === null ? null : Number(product.cp),
+      pooledMonthRatios,
     });
   });
 
@@ -442,9 +456,11 @@ export default async function ForecastPage({
         <summary className="cursor-pointer text-sm font-semibold">How the forecast works</summary>
         <div className="mt-3 space-y-2 text-xs leading-relaxed text-slate-600">
           <p>
-            <strong>Base demand</strong> is the median of the last 12 months, excluding
-            censored months (stockout or zero stock). A stockout month is not proof of
-            low demand.
+            <strong>Base demand</strong> is the median of the last 12 months. Censored
+            months (stockout, zero closing stock, or a missing month) contribute an
+            estimated demand — computed from similar clean months of the same product,
+            or pooled across all products — never their observed sales, and observed
+            sales rows are never modified.
           </p>
           <p>
             <strong>Festival index</strong> is the average uplift of past pre-festival

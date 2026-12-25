@@ -1,5 +1,29 @@
 # PROGRESS
 
+- Phase 4 (festival roadmap) code complete: stockout detection & demand
+  imputation. New pure module src/lib/forecast/imputation.ts classifies every
+  product-month as clean / censored / likely-partial — censored = manual
+  stockout flag, closing_stock = 0, legacy stock_on_hand = 0, or a
+  continuity-filled 'missing' month; likely-partial = closing stock below ~1
+  day of typical sales with no receipts that month (flagged, sales kept as
+  observed). Censored demand is estimated from similar clean months: the
+  product's own month-type median when it has ≥ 2, else the overall clean
+  level × a pooled month-type ratio across all products (trusted with ≥ 2
+  contributors), else the single same-type month, else the overall median,
+  else nothing (excluded and reported). Everything is computed at read time —
+  no sales row is ever modified (asserted by test). The engine's base and
+  festival windows now read the imputed series instead of skipping censored
+  months (audit B7 closed): a stockout month no longer drags the base down
+  and a festival window containing one can score in the backtest. Backtest
+  integrity: window-month imputations use a cutoff of the month before the
+  window starts, so a window never helps estimate itself; the default pool is
+  months ≤ t plus same-month-type history. Products page gains a per-product
+  censoring column ("3 of 24 (12%)") and an all-products summary; the
+  forecast "Why?" reports the share and per-month estimates ("2025-06: 140").
+  142 tests green (28 new: classification rules, estimator preference chain,
+  pooled ratios, no-lookahead, stability, immutability, engine integration),
+  typecheck + build clean. No migration needed — imputed demand is derived,
+  never stored.
 - Phase 3 (festival roadmap) code complete: migration 0007 creates
   calendar_events — global seed rows (owner_id null, 80 rows for 2025–2028)
   plus owner overrides, region 'BD' demand events / 'CN' supply events, with

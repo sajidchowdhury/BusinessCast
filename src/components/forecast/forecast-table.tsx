@@ -202,6 +202,9 @@ export default function ForecastTable({
                                     {sample.censoredMonths > 0 ? (
                                       <span className="ml-1 text-amber-700">
                                         · {sample.censoredMonths} censored
+                                        {sample.imputedMonths > 0
+                                          ? ` (${sample.imputedMonths} estimated)`
+                                          : ""}
                                       </span>
                                     ) : null}
                                   </span>

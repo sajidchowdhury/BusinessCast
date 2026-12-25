@@ -112,7 +112,7 @@ describe("computeForecast — festival index", () => {
     expect(result.forecast).toBe(900);
   });
 
-  it("excludes a censored month from the index and from the base", () => {
+  it("imputes a censored month inside a festival window from the prior year", () => {
     const censored = series(
       "2024-01",
       24,
@@ -132,10 +132,15 @@ describe("computeForecast — festival index", () => {
       arrivingStock: 0,
       costPrice: null,
     });
-    // 2025 window: Jan 300 + Mar 300, divided by base 100 x 2 usable months.
+    // 2025 window: Jan 300 + Feb estimated at 300 (from clean Feb-2024) +
+    // Mar 300, divided by base 100 x 3 usable months.
     expect(result.festivalIndex).toBeCloseTo(3, 5);
-    expect(result.indexSamples.find((s) => s.date === "2025-03-20")?.censoredMonths).toBe(1);
+    const sample = result.indexSamples.find((s) => s.date === "2025-03-20");
+    expect(sample?.censoredMonths).toBe(1);
+    expect(sample?.imputedMonths).toBe(1);
+    expect(sample?.actual).toBe(900);
     expect(result.censoredMonths).toBe(1);
+    expect(result.imputedMonths).toBe(1);
   });
 });
 
@@ -248,5 +253,98 @@ describe("computeForecast — confidence", () => {
     expect(result.forecast).toBe(900);
     expect(result.mape).toBeCloseTo(0, 5);
     expect(result.confidence).toBe("High");
+  });
+});
+
+describe("computeForecast — stockout imputation (Phase 4)", () => {
+  /** 12 clean months at 100, except June: sold zero with closing stock 0. */
+  function zeroSalesJune(): SalesPoint[] {
+    return monthSeq("2025-01", 12).map((month) => ({
+      month,
+      qty: month === "2025-06" ? 0 : 100,
+      stockout: false,
+      stockOnHand: month === "2025-06" ? null : 50,
+      closingStock: month === "2025-06" ? 0 : null,
+    }));
+  }
+
+  it("shows 'censored — demand estimated at N' instead of dragging the base down", () => {
+    const result = computeForecast({
+      productId: "p1",
+      productName: "Signal",
+      history: zeroSalesJune(),
+      festivals,
+      target: target2026,
+      settings,
+      currentStock: 0,
+      arrivingStock: 0,
+      costPrice: null,
+    });
+    // June is censored from closing stock 0 and estimated at the typical
+    // level — the base stays at 100 instead of dropping toward 0.
+    expect(result.baseDemand).toBe(100);
+    expect(result.censoredMonths).toBe(1);
+    expect(result.imputedMonths).toBe(1);
+    const line = result.explanation.find((l) => l.includes("censored"));
+    expect(line).toContain("2025-06: 100");
+    expect(line).toContain("Observed sales are never overwritten");
+  });
+
+  it("reports the censoring share honestly in the explanation", () => {
+    const result = computeForecast({
+      productId: "p1",
+      productName: "Signal",
+      history: zeroSalesJune(),
+      festivals,
+      target: target2026,
+      settings,
+      currentStock: 0,
+      arrivingStock: 0,
+      costPrice: null,
+    });
+    expect(
+      result.explanation.some((l) => l.includes("Censoring report: 1 of 12 months censored (8%)")),
+    ).toBe(true);
+  });
+
+  it("uses pooled month-type ratios when the product's own evidence is thin", () => {
+    const result = computeForecast({
+      productId: "p1",
+      productName: "Signal",
+      history: zeroSalesJune(),
+      festivals,
+      target: target2026,
+      settings,
+      currentStock: 0,
+      arrivingStock: 0,
+      costPrice: null,
+      pooledMonthRatios: { "06": 1.4 },
+    });
+    // June has no clean same-type months, so the pooled ratio estimates
+    // level 100 x 1.4 = 140.
+    expect(result.baseDemand).toBeCloseTo(100, 5); // median over 12 usable months
+    const line = result.explanation.find((l) => l.includes("censored"));
+    expect(line).toContain("2025-06: 140");
+  });
+
+  it("says when a censored month had no evidence and was excluded", () => {
+    const history = [
+      { month: "2025-01", qty: 0, stockout: false, stockOnHand: null, closingStock: 0 },
+      { month: "2025-02", qty: 0, stockout: false, stockOnHand: null, closingStock: 0 },
+    ];
+    const result = computeForecast({
+      productId: "p1",
+      productName: "Signal",
+      history,
+      festivals,
+      target: target2026,
+      settings,
+      currentStock: 0,
+      arrivingStock: 0,
+      costPrice: null,
+    });
+    expect(result.baseDemand).toBe(0);
+    expect(result.imputedMonths).toBe(0);
+    expect(result.explanation.some((l) => l.includes("no similar-month evidence"))).toBe(true);
   });
 });

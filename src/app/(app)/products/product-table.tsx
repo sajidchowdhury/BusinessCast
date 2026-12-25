@@ -12,6 +12,11 @@ export interface ProductRow {
   units: number;
   share: number;
   abc: "A" | "B" | "C";
+  /** Censoring report (Phase 4): months observed and months censored. */
+  monthsObserved: number;
+  censoredMonths: number;
+  censoredShare: number;
+  likelyPartialMonths: number;
 }
 
 type SortKey = "name" | "units" | "share";
@@ -78,7 +83,7 @@ export default function ProductTable({
       </div>
 
       <div className="mt-3 overflow-x-auto rounded-xl border border-slate-200">
-        <table className="w-full min-w-[820px] text-left text-xs">
+        <table className="w-full min-w-[900px] text-left text-xs">
           <thead className="bg-slate-50 text-slate-500">
             <tr>
               <th className="px-3 py-2.5">
@@ -100,6 +105,7 @@ export default function ProductTable({
                 </button>
               </th>
               <th className="px-3 py-2.5 text-right">ABC</th>
+              <th className="px-3 py-2.5 text-right">Censored</th>
               <th className="px-3 py-2.5 text-right">Forecast</th>
             </tr>
           </thead>
@@ -116,6 +122,27 @@ export default function ProductTable({
                   <span className={`rounded-full px-2 py-0.5 text-[10px] font-semibold ${abcBadge(row.abc)}`}>
                     {row.abc}
                   </span>
+                </td>
+                <td className="px-3 py-2.5 text-right tabular-nums">
+                  {row.monthsObserved === 0 ? (
+                    <span className="text-slate-400">—</span>
+                  ) : (
+                    <span
+                      title={
+                        `${row.censoredMonths} of ${row.monthsObserved} months censored (${row.censoredShare}%)` +
+                        (row.likelyPartialMonths > 0
+                          ? ` · ${row.likelyPartialMonths} more likely partial`
+                          : "")
+                      }
+                      className={
+                        row.censoredMonths > 0
+                          ? "font-medium text-amber-700"
+                          : "text-slate-400"
+                      }
+                    >
+                      {row.censoredMonths} of {row.monthsObserved} ({row.censoredShare}%)
+                    </span>
+                  )}
                 </td>
                 <td className="px-3 py-2.5 text-right">
                   <Link

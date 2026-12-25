@@ -2,11 +2,15 @@
  * Demand Forecasting Engine — pure functions, no database, no AI.
  *
  * Model (every number is returned so the UI can show the arithmetic):
- *   base   = median monthly demand of the last 12 months, excluding censored
- *            months (stockout or zero stock on hand)
+ *   base   = median monthly demand of the last 12 months. Censored months
+ *            (stockout flag, zero closing stock, zero stock on hand, or a
+ *            continuity-filled missing month) contribute their IMPUTED
+ *            demand — estimated from similar clean months by imputation.ts —
+ *            never their observed sales, and never silence.
  *   index  = average, over past festivals of the same kind, of
  *              (demand in the pre-festival window) / (base x window months),
- *            using only non-censored months and clamped to 0.5-3
+ *            reading demand (observed or imputed) for every window month,
+ *            clamped to 0.5-3
  *   forecast = base x index x (1 + growth %)
  *   safety  = base x safety stock days / 30
  *   order   = max(0, forecast + safety - current stock - arriving stock)
@@ -14,18 +18,29 @@
  *   confidence = High / Medium / Low from history length and backtest MAPE
  *
  * A stockout month is censored: its observed sales are NOT treated as demand.
- * It is excluded from the base and from the index numerator; the explanation
- * says how many months were excluded.
+ * Since Phase 4 the engine reads the imputed series for censored months
+ * (observed vs estimated demand are two explicit series — audit B7), so a
+ * festival window that contains a stockout can still be scored, and the base
+ * is never dragged down by a month the product could not sell. Observed
+ * sales rows are never modified; the imputation is computed at read time.
+ * Backtest integrity: window-month imputations use only months strictly
+ * before the window starts (no-lookahead).
  */
 import type { Festival, FestivalKind } from "@/lib/festivals";
 import { addDays } from "../dates";
+import {
+  imputeDemandSeries,
+  previousMonthKey,
+  type DemandPoint,
+  type PooledMonthRatios,
+} from "./imputation";
 
 export interface SalesPoint {
   month: string; // YYYY-MM
   qty: number;
   stockout: boolean;
   stockOnHand: number | null;
-  /** Stock movements and data quality (migration 0006); Phase 4 will use them. */
+  /** Stock movements and data quality (migration 0006); used by imputation. */
   openingStock?: number | null;
   stockReceived?: number | null;
   closingStock?: number | null;
@@ -44,11 +59,17 @@ export interface FestivalWindowSample {
   windowStart: string;
   /** total calendar months in the window (used to scale the monthly index) */
   windowMonths: number;
+  /** months with a usable demand value (observed or imputed) */
   monthsUsed: number;
   censoredMonths: number;
-  /** demand / (base x non-censored months); null when it cannot be computed */
+  /** censored months whose demand could be estimated */
+  imputedMonths: number;
+  /** demand / (base x usable months); null when it cannot be computed */
   ratio: number | null;
-  /** actual window demand; null when a month in the window was censored */
+  /**
+   * total window demand (observed + imputed); null when a month in the
+   * window was censored and could not be estimated
+   */
   actual: number | null;
   /** what the model would have predicted for that window */
   predicted: number | null;
@@ -75,6 +96,8 @@ export interface ForecastResult {
   backtestMonths: number;
   historyMonths: number;
   censoredMonths: number;
+  /** censored months in the last 12 whose demand was estimated */
+  imputedMonths: number;
   indexSamples: FestivalWindowSample[];
   explanation: string[];
 }
@@ -90,6 +113,11 @@ export interface ForecastInput {
   currentStock: number;
   arrivingStock: number;
   costPrice: number | null;
+  /**
+   * Pooled month-type ratios across products (imputation.ts), used to
+   * estimate censored months when the product's own evidence is thin.
+   */
+  pooledMonthRatios?: PooledMonthRatios;
 }
 
 export function monthKey(value: string): string {
@@ -125,19 +153,27 @@ export function monthsInWindow(start: string, end: string): number {
   );
 }
 
-/** Median monthly demand of the last 12 points, excluding censored months. */
-export function baseDemand(history: SalesPoint[]): number {
-  const usable = history
+/**
+ * Median monthly demand of the last 12 points. Censored months contribute
+ * their imputed demand (estimated from clean months at or before their own
+ * month — no lookahead); only censored months with no evidence at all are
+ * skipped.
+ */
+export function baseDemand(history: SalesPoint[], options?: { pooledMonthRatios?: PooledMonthRatios }): number {
+  const points = imputeDemandSeries(history, options);
+  const usable = points
     .slice(-12)
-    .filter((p) => !isCensored(p))
-    .map((p) => p.qty);
+    .filter((p): p is DemandPoint & { demand: number } => p.demand !== null)
+    .map((p) => p.demand);
   return median(usable);
 }
 
 /**
  * Build one sample per past festival of the target kind, in date order.
- * Each sample records the window's actual demand (when complete), the ratio
- * used for the festival index, and what the model would have predicted.
+ * Each sample records the window's total demand (observed + imputed, when
+ * every window month has a demand value), the ratio used for the festival
+ * index, and what the model would have predicted. Window-month imputations
+ * use only months before the window starts, matching the no-lookahead base.
  */
 function buildSamples(
   history: SalesPoint[],
@@ -145,6 +181,7 @@ function buildSamples(
   kind: FestivalKind,
   windowDays: number,
   beforeDate: string,
+  pooledMonthRatios?: PooledMonthRatios,
 ): FestivalWindowSample[] {
   const past = festivals
     .filter((f) => f.kind === kind && f.date < beforeDate)
@@ -156,17 +193,27 @@ function buildSamples(
     const startMonth = monthKey(windowStart);
     const endMonth = monthKey(festival.date);
     const windowMonthsCount = monthsInWindow(windowStart, festival.date);
-    const windowMonths = history.filter(
-      (p) => p.month >= startMonth && p.month <= endMonth,
-    );
-    const usable = windowMonths.filter((p) => !isCensored(p));
-    const censored = windowMonths.length - usable.length;
+
     const prior = history.filter((p) => p.month < startMonth);
-    const base = baseDemand(prior);
+    const base = baseDemand(prior, { pooledMonthRatios });
+
+    // Impute window months from evidence strictly before the window: the
+    // cutoff is the month before the window starts, so the window's own
+    // clean months never leak into the estimates of its censored months.
+    const windowPoints = imputeDemandSeries(history, {
+      cutoff: previousMonthKey(startMonth),
+      pooledMonthRatios,
+    }).filter((p) => p.month >= startMonth && p.month <= endMonth);
+
+    const usable = windowPoints.filter((p) => p.demand !== null);
+    const censored = windowPoints.filter((p) => p.monthClass === "censored").length;
+    const imputed = windowPoints.filter(
+      (p) => p.monthClass === "censored" && p.imputedQty !== null,
+    ).length;
 
     const ratio =
       base > 0 && usable.length > 0
-        ? usable.reduce((t, p) => t + p.qty, 0) / (base * usable.length)
+        ? usable.reduce((t, p) => t + (p.demand ?? 0), 0) / (base * usable.length)
         : null;
 
     // The index available before this festival (no lookahead). The first
@@ -185,8 +232,12 @@ function buildSamples(
       windowMonths: windowMonthsCount,
       monthsUsed: usable.length,
       censoredMonths: censored,
+      imputedMonths: imputed,
       ratio,
-      actual: censored === 0 ? windowMonths.reduce((t, p) => t + p.qty, 0) : null,
+      actual:
+        usable.length === windowPoints.length && windowPoints.length > 0
+          ? usable.reduce((t, p) => t + (p.demand ?? 0), 0)
+          : null,
       predicted:
         base > 0 && previousRatios.length > 0
           ? base * index * windowMonthsCount
@@ -199,10 +250,19 @@ function buildSamples(
 export function computeForecast(input: ForecastInput): ForecastResult {
   const { productId, productName, history, festivals, target, settings } = input;
   const sorted = [...history].sort((a, b) => a.month.localeCompare(b.month));
-  const base = baseDemand(sorted);
-  const last12 = sorted.slice(-12);
-  const historyMonths = last12.filter((p) => !isCensored(p)).length;
-  const censoredMonths = last12.length - historyMonths;
+  const pooled = input.pooledMonthRatios;
+  const base = baseDemand(sorted, { pooledMonthRatios: pooled });
+
+  const points = imputeDemandSeries(sorted, { pooledMonthRatios: pooled });
+  const last12 = points.slice(-12);
+  const usableLast12 = last12.filter((p) => p.demand !== null);
+  const historyMonths = usableLast12.length;
+  const censoredMonths = last12.filter((p) => p.monthClass === "censored").length;
+  const imputedMonths = last12.filter(
+    (p) => p.monthClass === "censored" && p.imputedQty !== null,
+  ).length;
+  const censoredAll = points.filter((p) => p.monthClass === "censored").length;
+  const likelyPartialAll = points.filter((p) => p.monthClass === "likely-partial").length;
 
   const samples = buildSamples(
     sorted,
@@ -210,6 +270,7 @@ export function computeForecast(input: ForecastInput): ForecastResult {
     target.kind,
     settings.festivalWindowDays,
     target.date,
+    pooled,
   );
   const ratios = samples
     .map((s) => s.ratio)
@@ -234,7 +295,8 @@ export function computeForecast(input: ForecastInput): ForecastResult {
   const investment =
     input.costPrice !== null ? Math.round(orderQty * input.costPrice) : null;
 
-  // Backtest: compare predicted vs actual only for windows with complete data.
+  // Backtest: compare predicted vs actual only for windows where every month
+  // has a demand value (observed or imputed).
   const scored = samples.filter(
     (s) => s.actual !== null && s.actual > 0 && s.predicted !== null,
   );
@@ -266,13 +328,32 @@ export function computeForecast(input: ForecastInput): ForecastResult {
     explanation.push("No usable sales history, so the forecast is zero.");
   } else {
     explanation.push(
-      `Base demand ${base.toFixed(1)} units/month — median of ${historyMonths} non-censored month(s) in the last 12.`,
+      `Base demand ${base.toFixed(1)} units/month — median of ${historyMonths} usable month(s) in the last 12.`,
     );
-    if (censoredMonths > 0) {
-      explanation.push(
-        `${censoredMonths} of the last 12 months were censored (stockout or zero stock) and excluded from the base.`,
-      );
-    }
+  }
+  // The censoring report is a data-quality statement: it appears even when
+  // the base is zero, because that is exactly when the owner needs it.
+  if (censoredMonths > 0) {
+    const estimates = last12
+      .filter((p) => p.monthClass === "censored" && p.imputedQty !== null)
+      .map((p) => `${p.month}: ${Math.round(p.imputedQty!)}`);
+    const estimatedText =
+      estimates.length > 0
+        ? `demand estimated at ${estimates.slice(0, 3).join(", ")}${estimates.length > 3 ? "…" : ""}`
+        : "no similar-month evidence, so they were excluded from the base";
+    explanation.push(
+      `${censoredMonths} of the last 12 months were censored (stockout or zero stock) — ${estimatedText}. Observed sales are never overwritten.`,
+    );
+  }
+  if (censoredAll > 0) {
+    const share = Math.round((censoredAll / points.length) * 100);
+    explanation.push(
+      `Censoring report: ${censoredAll} of ${points.length} months censored (${share}%)${
+        likelyPartialAll > 0 ? `, ${likelyPartialAll} more likely partial` : ""
+      }.`,
+    );
+  }
+  if (base > 0) {
     explanation.push(
       ratios.length > 0
         ? `${target.name} index ${festivalIndex.toFixed(2)}× — average of ${ratios.length} past festival window(s).`
@@ -318,6 +399,7 @@ export function computeForecast(input: ForecastInput): ForecastResult {
     backtestMonths: scored.length,
     historyMonths,
     censoredMonths,
+    imputedMonths,
     indexSamples: samples,
     explanation,
   };

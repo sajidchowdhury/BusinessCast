@@ -1,6 +1,6 @@
 # BusinessCast — Festival-Wise Forecasting Roadmap
 
-Version: 1.0 · Date: 2026-12-26 · Status: IN PROGRESS — Phases 1–3 code complete (migrations 0006–0008 to run in Supabase)
+Version: 1.0 · Date: 2026-12-26 · Status: IN PROGRESS — Phases 1–4 code complete (migrations 0006–0008 to run in Supabase; Phase 4 needs no migration)
 Companion docs: `docs/SPEC.md` (architecture) · `docs/FORECAST_AUDIT.md` (audit evidence for every claim here)
 
 **Agreed direction (owner decision, supersedes the audit's year-round plan):**
@@ -24,7 +24,7 @@ a phase before its dependencies are done.
 | 1 | Stock & sales data foundation (opening / closing / received per month + current stock) | — | CODE COMPLETE — run migration 0006 in Supabase; owner stock workbook still to import |
 | 2 | Purchase history & in-transit shipments (China orders) | — | CODE COMPLETE — run migration 0008 in Supabase; add POs on Settings → Purchase orders |
 | 3 | Bangladesh + China festival calendar with real dates and durations | — | CODE COMPLETE — run migration 0007 in Supabase; confirm the 'expected' dates after moon sighting / the State Council announcement |
-| 4 | Stockout detection & demand imputation | 1 | NOT STARTED |
+| 4 | Stockout detection & demand imputation | 1 | CODE COMPLETE — no migration needed (imputed demand is computed at read time) |
 | 5 | Festival forecast engine v2 (season × festival separation, ranges) | 1, 3, 4 | NOT STARTED |
 | 6 | Sea/air order decision, China-shutdown-aware timeline | 2, 3, 5 | NOT STARTED |
 | 7 | Festival Planner screen + backtest & confidence report | 5, 6 | NOT STARTED |
@@ -361,30 +361,44 @@ calendar (owner overrides included) via `loadDemandFestivals()`.
 estimated separately, and observed sales are never overwritten.
 
 Tasks:
-- [ ] `src/lib/forecast/imputation.ts` (new, pure functions): classify each
+- [x] `src/lib/forecast/imputation.ts` (new, pure functions): classify each
       product-month as `clean` / `censored` / `likely-partial`:
-      censored = manual `stockout` flag OR `closing_stock = 0`;
-      likely-partial = closing stock below ~1 day of typical sales with no
-      receipts that month (flagged, sales kept as observed).
-- [ ] Imputed demand for censored months = seasonal-typical expectation
-      (month-type median from clean months, pooled across products when the
-      product's own evidence < 2). Stored as a derived series
-      (`imputed_qty` computed at read time — no sales row is ever modified).
-- [ ] Engine base and festival windows switch from excluding censored months
-      to using the imputed series for them (the audit's B7 gap: observed vs
-      estimated demand become two explicit series).
-- [ ] Censoring report per product: "3 of 24 months censored (12%)" on the
-      products page and in "Why?".
-- [ ] Tests: closing=0 detection, likely-partial heuristic, imputation
-      stability, no-lookahead (imputation for month t uses only months ≤ t
-      plus same-month-type history).
+      censored = manual `stockout` flag OR `closing_stock = 0`; the legacy
+      `stock_on_hand = 0` and continuity-filled `missing` rows censor the
+      same way, so pre-Phase-1 data behaves identically. likely-partial =
+      closing stock below ~1 day of typical sales (median of non-censored
+      months ÷ 30) with no receipts that month — flagged, sales kept as
+      observed, never used as an estimator.
+- [x] Imputed demand for censored months = seasonal-typical expectation:
+      month-type median from the product's own clean months (≥ 2), else the
+      overall clean level × the pooled month-type ratio across products
+      (`buildPooledMonthRatios`, trusted only with ≥ 2 contributing
+      products), else the single same-type observation, else the overall
+      clean median, else null (excluded, reported). Computed at read time —
+      no sales row is ever modified (asserted by an immutability test).
+- [x] Engine base and festival windows use the imputed series for censored
+      months (the audit's B7 gap closed: observed vs estimated demand are
+      two explicit series). A window with a stockout month can now be scored
+      in the backtest; window-month imputations use a cutoff of the month
+      before the window starts, so a window never helps estimate itself.
+- [x] Censoring report: products page gains a per-product "N of M (pct%)"
+      column plus an all-products summary line, and "Why?" states the share
+      ("Censoring report: 1 of 12 months censored (8%)") and the per-month
+      estimates ("2025-06: 140").
+- [x] Tests: closing=0 detection, likely-partial heuristic (receipts and
+      comfortable-stock negatives), imputation stability (outlier median,
+      determinism), no-lookahead (later non-same-type months never move the
+      estimate; same-month-type history may; the cutoff variant used by the
+      backtest restricts the pool). 142 tests green (28 new), typecheck +
+      build clean.
 
 **Files:** new `src/lib/forecast/imputation.ts`; `engine.ts` (`isCensored()`,
 `baseDemand()`, window assembly); products page.
 **Depends on:** Phase 1 (needs real closing-stock data).
 **Done when:** a product that sold zero for a month with closing stock 0 shows
 "censored — demand estimated at N" instead of dragging the base down, and the
-report states the censor share honestly.
+report states the censor share honestly. **Met:** asserted by test
+("shows 'censored — demand estimated at N' instead of dragging the base down").
 
 ### Phase 5 — Festival forecast engine v2 (season × festival separation)
 
