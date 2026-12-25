@@ -38,6 +38,69 @@ async function sumColumn(
   return total;
 }
 
+interface OrderSlice {
+  product_id: string;
+  kind: string;
+  month: string;
+  qty: number | string;
+}
+
+interface OrderListSplit {
+  /** projected + order: what the China list says is planned or placed. */
+  plannedProcurement: number;
+  /** latest Actual Stock per product, summed — the on-shelf estimate. */
+  stockOnHand: number;
+}
+
+/**
+ * Split the order list into procurement vs stock (audit D-8). The old
+ * dashboard added every kind together, which put the China projection next
+ * to sales and made the numbers meaningless. projected/order are plans,
+ * actual is a monthly stock snapshot per product — different things that
+ * must never be added up. For stock, only the LATEST month per product
+ * counts; summing every month would count the same shelf several times.
+ */
+async function splitOrderList(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+): Promise<OrderListSplit> {
+  const PAGE = 1000;
+  const { count, error: countError } = await supabase
+    .from("order_rows")
+    .select("id", { count: "exact", head: true });
+  if (countError) throw new Error(countError.message);
+  const expected = count ?? 0;
+
+  let plannedProcurement = 0;
+  const latestActual = new Map<string, { month: string; qty: number }>();
+  let from = 0;
+  while (from < expected) {
+    const { data, error } = await supabase
+      .from("order_rows")
+      .select("product_id,kind,month,qty")
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) throw new Error(error.message);
+    const got = data?.length ?? 0;
+    if (got === 0) break;
+    for (const row of data as OrderSlice[]) {
+      const qty = Number(row.qty) || 0;
+      if (row.kind === "projected" || row.kind === "order") {
+        plannedProcurement += qty;
+      } else if (row.kind === "actual") {
+        const month = String(row.month).slice(0, 10);
+        const current = latestActual.get(row.product_id);
+        if (!current || month > current.month) {
+          latestActual.set(row.product_id, { month, qty });
+        }
+      }
+    }
+    from += got;
+  }
+  let stockOnHand = 0;
+  for (const entry of latestActual.values()) stockOnHand += entry.qty;
+  return { plannedProcurement, stockOnHand };
+}
+
 export default async function DashboardPage() {
   const supabase = await createClient();
 
@@ -45,15 +108,15 @@ export default async function DashboardPage() {
   let importRecords: ImportRecord[] = [];
   let productCount: number | null = null;
   let salesTotal = 0;
-  let ordersTotal = 0;
   let orderRowCount: number | null = null;
+  let orderSplit: OrderListSplit = { plannedProcurement: 0, stockOnHand: 0 };
 
   try {
     const [
       { data: imports, error: importsError },
       { count: products, error: productsError },
       sales,
-      orders,
+      orderList,
       { count: orderRows, error: orderRowsError },
     ] = await Promise.all([
       supabase
@@ -63,7 +126,7 @@ export default async function DashboardPage() {
         .limit(50),
       supabase.from("products").select("id", { count: "exact", head: true }),
       sumColumn(supabase, "sales_rows"),
-      sumColumn(supabase, "order_rows"),
+      splitOrderList(supabase),
       supabase.from("order_rows").select("id", { count: "exact", head: true }),
     ]);
     if (importsError) throw new Error(importsError.message);
@@ -72,7 +135,7 @@ export default async function DashboardPage() {
     importRecords = (imports ?? []) as ImportRecord[];
     productCount = products;
     salesTotal = sales;
-    ordersTotal = orders;
+    orderSplit = orderList;
     orderRowCount = orderRows;
   } catch (err) {
     const message = err instanceof Error ? err.message : "Could not load your data.";
@@ -112,7 +175,7 @@ export default async function DashboardPage() {
       </header>
 
       {hasData && (
-        <section className="grid gap-3 sm:grid-cols-3">
+        <section className="grid gap-3 sm:grid-cols-2 lg:grid-cols-4">
           <div className="rounded-xl border border-teal-200 bg-teal-50/60 p-4 text-center shadow-sm">
             <p className="text-xs font-medium uppercase tracking-wide text-teal-700">
               Units sold (24 months)
@@ -121,18 +184,30 @@ export default async function DashboardPage() {
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4 text-center shadow-sm">
             <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-              Products
+              Planned procurement
             </p>
-            <AnimatedNumber value={productCount ?? 0} className="mt-1 block text-3xl font-extrabold" />
+            <AnimatedNumber value={orderSplit.plannedProcurement} className="mt-1 block text-3xl font-extrabold" />
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              China list: projected + ordered
+            </p>
           </div>
           <div className="rounded-xl border border-slate-200 bg-white p-4 text-center shadow-sm">
             <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
-              Order-list units
+              Stock on hand (order file)
             </p>
-            <AnimatedNumber value={ordersTotal} className="mt-1 block text-3xl font-extrabold" />
+            <AnimatedNumber value={orderSplit.stockOnHand} className="mt-1 block text-3xl font-extrabold" />
+            <p className="mt-0.5 text-[11px] text-slate-400">
+              latest Actual Stock per product
+            </p>
+          </div>
+          <div className="rounded-xl border border-slate-200 bg-white p-4 text-center shadow-sm">
+            <p className="text-xs font-medium uppercase tracking-wide text-slate-500">
+              Products
+            </p>
+            <AnimatedNumber value={productCount ?? 0} className="mt-1 block text-3xl font-extrabold" />
             {orderRowCount ? (
               <p className="mt-0.5 text-[11px] text-slate-400">
-                {orderRowCount.toLocaleString()} rows
+                {orderRowCount.toLocaleString()} order rows
               </p>
             ) : null}
           </div>

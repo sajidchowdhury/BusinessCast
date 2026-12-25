@@ -1,6 +1,6 @@
 # BusinessCast — Festival-Wise Forecasting Roadmap
 
-Version: 1.0 · Date: 2026-12-26 · Status: PLANNED (nothing below has started)
+Version: 1.0 · Date: 2026-12-26 · Status: IN PROGRESS — Phases 1–2 code complete (migrations 0006 + 0008 to run in Supabase)
 Companion docs: `docs/SPEC.md` (architecture) · `docs/FORECAST_AUDIT.md` (audit evidence for every claim here)
 
 **Agreed direction (owner decision, supersedes the audit's year-round plan):**
@@ -22,7 +22,7 @@ a phase before its dependencies are done.
 | Phase | Deliverable | Depends on | Status |
 |---|---|---|---|
 | 1 | Stock & sales data foundation (opening / closing / received per month + current stock) | — | CODE COMPLETE — run migration 0006 in Supabase; owner stock workbook still to import |
-| 2 | Purchase history & in-transit shipments (China orders) | — | NOT STARTED |
+| 2 | Purchase history & in-transit shipments (China orders) | — | CODE COMPLETE — run migration 0008 in Supabase; add POs on Settings → Purchase orders |
 | 3 | Bangladesh + China festival calendar with real dates and durations | — | NOT STARTED |
 | 4 | Stockout detection & demand imputation | 1 | NOT STARTED |
 | 5 | Festival forecast engine v2 (season × festival separation, ranges) | 1, 3, 4 | NOT STARTED |
@@ -266,24 +266,24 @@ what is in transit and learns real lead times — and the China list stays
 strictly out of demand.
 
 Tasks:
-- [ ] Migration `0008_purchase_orders.sql`: table `purchase_orders`
+- [x] Migration `0008_purchase_orders.sql`: table `purchase_orders`
       (owner_id, product_id, ref, order_date, qty, mode 'sea'|'air',
       ship_date, eta_date, received_date, status 'ordered'|'shipped'|'received'
      |'cancelled', note) with owner-only RLS + grants.
-- [ ] "Purchases" import sheet in the template + parser; manual add/edit rows
+- [x] "Purchases" import sheet in the template + parser; manual add/edit rows
       in UI (sparse history is fine — five rows are enough to start).
-- [ ] In-transit computation: `src/lib/forecast/in-transit.ts →
+- [x] In-transit computation: `src/lib/forecast/in-transit.ts →
       arrivingBefore(date)` = open POs (status ordered/shipped) with
       eta_date ≤ date, per product. This — never `order_rows.projected` — feeds
       the recommendation arithmetic.
-- [ ] Lead-time learning report: for POs with order_date + received_date,
+- [x] Lead-time learning report: for POs with order_date + received_date,
       actual days vs Settings days; shown on Settings as "your last 5 sea
       orders averaged 38 days (setting: 35)". Learning only reports; it does
       not overwrite user settings.
-- [ ] Dashboard honesty fix (audit D-8): split the "Order-list units" card
+- [x] Dashboard honesty fix (audit D-8): split the "Order-list units" card
       into "Planned procurement (projected + order)" and "Stock on hand" so the
       China projection is never displayed next to sales.
-- [ ] Tests: arrivingBefore with mixed statuses/dates; lead-time report math.
+- [x] Tests: arrivingBefore with mixed statuses/dates; lead-time report math.
 
 **Files:** migration 0008; `template-parser.ts`; new
 `src/lib/forecast/in-transit.ts`; `src/app/(app)/settings`; dashboard page.

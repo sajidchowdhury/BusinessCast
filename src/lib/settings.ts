@@ -7,6 +7,10 @@ export interface BusinessSettings {
   productionDays: number;
   shippingDays: number;
   customsDays: number;
+  /** Assumed China-to-Bangladesh sea days; baseline for the PO report (0008). */
+  seaShippingDays: number;
+  /** Assumed China-to-Bangladesh air days; baseline for the PO report (0008). */
+  airShippingDays: number;
   depositPercent: number;
   eidFitrDate: string;
   eidAzhaDate: string;
@@ -21,6 +25,8 @@ export const DEFAULT_SETTINGS: BusinessSettings = {
   productionDays: 30,
   shippingDays: 20,
   customsDays: 7,
+  seaShippingDays: 35,
+  airShippingDays: 7,
   depositPercent: 30,
   eidFitrDate: "2027-03-10",
   eidAzhaDate: "2027-05-17",
@@ -47,6 +53,8 @@ export function settingsFromRow(row: Record<string, unknown> | null | undefined)
     productionDays: num(row.production_days, DEFAULT_SETTINGS.productionDays),
     shippingDays: num(row.shipping_days, DEFAULT_SETTINGS.shippingDays),
     customsDays: num(row.customs_days, DEFAULT_SETTINGS.customsDays),
+    seaShippingDays: num(row.sea_shipping_days, DEFAULT_SETTINGS.seaShippingDays),
+    airShippingDays: num(row.air_shipping_days, DEFAULT_SETTINGS.airShippingDays),
     depositPercent: num(row.deposit_percent, DEFAULT_SETTINGS.depositPercent),
     eidFitrDate: date(row.eid_fitr_date, DEFAULT_SETTINGS.eidFitrDate),
     eidAzhaDate: date(row.eid_azha_date, DEFAULT_SETTINGS.eidAzhaDate),

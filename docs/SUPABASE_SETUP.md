@@ -90,6 +90,18 @@ do not balance (closing = opening + received − sold + adjustments) are stored
 as-is with a `discrepancy` flag — nothing is ever corrected silently. The
 forecast page needs this migration before it will load.
 
+### 3f. Add purchase orders and sea/air lead times (0008)
+
+Run `supabase/migrations/0008_purchase_orders.sql` after 0006. It creates the
+`purchase_orders` table (China orders: ref, order date, qty, sea/air mode,
+ship date, ETA, received date, status) with owner-only RLS, and adds
+`sea_shipping_days` / `air_shipping_days` to `business_settings`. A China
+order is never demand: open orders (ordered/shipped) with an ETA count as
+arriving stock in the forecast, and completed orders power the Settings
+lead-time report ("your last 5 sea orders averaged 38 days, setting: 35"),
+which only reports — it never changes your settings. The Settings → Purchase
+orders card needs this migration before it can save.
+
 ## 4. Turn on email login
 
 1. Go to **Authentication -> Sign In / Providers**.

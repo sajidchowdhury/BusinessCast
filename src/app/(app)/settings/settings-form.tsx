@@ -60,6 +60,8 @@ export default function SettingsForm({ initial }: { initial: BusinessSettings })
           production_days: Number(s.productionDays),
           shipping_days: Number(s.shippingDays),
           customs_days: Number(s.customsDays),
+          sea_shipping_days: Number(s.seaShippingDays),
+          air_shipping_days: Number(s.airShippingDays),
           deposit_percent: Number(s.depositPercent),
           eid_fitr_date: s.eidFitrDate,
           eid_azha_date: s.eidAzhaDate,
@@ -162,7 +164,7 @@ export default function SettingsForm({ initial }: { initial: BusinessSettings })
         <p className="mt-1 text-xs text-slate-500">
           Used to work backwards from each festival to the order date and the deposit.
         </p>
-        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-5">
+        <div className="mt-4 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Field label="Stock ready (days)" hint="Before the festival.">
             <input
               type="number"
@@ -204,6 +206,28 @@ export default function SettingsForm({ initial }: { initial: BusinessSettings })
               step={1}
               value={s.customsDays}
               onChange={(e) => set("customsDays", Number(e.target.value))}
+              className={inputClass}
+            />
+          </Field>
+          <Field label="Sea shipping (days)" hint="China → Bangladesh by sea; the PO lead-time report compares against this.">
+            <input
+              type="number"
+              min={0}
+              max={180}
+              step={1}
+              value={s.seaShippingDays}
+              onChange={(e) => set("seaShippingDays", Number(e.target.value))}
+              className={inputClass}
+            />
+          </Field>
+          <Field label="Air shipping (days)" hint="China → Bangladesh by air.">
+            <input
+              type="number"
+              min={0}
+              max={90}
+              step={1}
+              value={s.airShippingDays}
+              onChange={(e) => set("airShippingDays", Number(e.target.value))}
               className={inputClass}
             />
           </Field>

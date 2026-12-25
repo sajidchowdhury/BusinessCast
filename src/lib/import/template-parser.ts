@@ -25,12 +25,19 @@ import {
   parseMonthHeader,
   parseQty,
 } from "./core";
+import { colAny, colOf, findHeader, isBlankRow } from "./sheet";
+import {
+  type ParsedPurchases,
+  parsePurchaseOrdersSheet,
+} from "./purchase-parser";
 
 export interface TemplateParse {
   sales: ParsedSales | null;
   orders: ParsedOrders | null;
   /** Rows from the optional "Current Stock" sheet ("opening stock now"). */
   currentStock: ParsedCurrentStock | null;
+  /** Rows from the optional "Purchases" sheet (China purchase orders). */
+  purchaseOrders: ParsedPurchases | null;
   stockoutMonths: number;
   /** Reconciliation of the stock columns (migration 0006 rule). */
   reconciliation: { checked: number; reconciles: number; discrepancy: number };
@@ -70,29 +77,6 @@ function sheetRows(wb: XLSX.WorkBook, name: string): AOA | null {
   }) as AOA;
 }
 
-function findHeader(rows: AOA, required: string[]): { row: Cell[]; index: number } | null {
-  const wanted = required.map((s) => s.toLowerCase());
-  for (let r = 0; r < Math.min(rows.length, 10); r++) {
-    const row = rows[r] ?? [];
-    const cells = row.map((c) => cellText(c).toLowerCase());
-    if (wanted.every((w) => cells.includes(w))) return { row, index: r };
-  }
-  return null;
-}
-
-function colOf(header: Cell[], name: string): number {
-  const target = name.toLowerCase();
-  return header.findIndex((c) => cellText(c).toLowerCase() === target);
-}
-
-function colAny(header: Cell[], names: string[]): number {
-  for (const name of names) {
-    const i = colOf(header, name);
-    if (i >= 0) return i;
-  }
-  return -1;
-}
-
 /**
  * Month from a template cell. Accepts YYYY-MM text and, as a fallback, an
  * Excel serial date (Excel sometimes converts "2026-03" into a date).
@@ -117,10 +101,6 @@ function parseYesNo(cell: Cell): boolean | string | null {
   if (["yes", "y", "true", "1"].includes(s)) return true;
   if (["no", "n", "false", "0"].includes(s)) return false;
   return "Out of Stock? must be Yes or No.";
-}
-
-function isBlankRow(row: Cell[]): boolean {
-  return row.every((c) => cellText(c) === "");
 }
 
 /** True when the workbook has the template's Sales and Orders headers. */
@@ -631,6 +611,11 @@ export function parseTemplateWorkbook(wb: XLSX.WorkBook): TemplateParse {
     ? parseCurrentStockSheet(currentRows, warnings)
     : null;
 
+  const purchaseRows = sheetRows(wb, "Purchases");
+  const purchaseOrders = purchaseRows
+    ? parsePurchaseOrdersSheet(purchaseRows, warnings)
+    : null;
+
   let stockoutMonths = 0;
   const reconciliation = { checked: 0, reconciles: 0, discrepancy: 0 };
   if (sales) {
@@ -655,5 +640,5 @@ export function parseTemplateWorkbook(wb: XLSX.WorkBook): TemplateParse {
     );
   }
 
-  return { sales, orders, currentStock, stockoutMonths, reconciliation, warnings };
+  return { sales, orders, currentStock, purchaseOrders, stockoutMonths, reconciliation, warnings };
 }

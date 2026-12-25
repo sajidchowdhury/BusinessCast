@@ -222,4 +222,45 @@ describe.skipIf(!fs.existsSync(templatePath))("generated template file", () => {
     expect(parsed.orders!.totals.order).toBe(300);
     expect(parsed.stockoutMonths).toBe(1);
   });
+
+  it("parses the Purchases sheet of the real template", () => {
+    const wb = XLSX.read(fs.readFileSync(templatePath), { type: "buffer" });
+    XLSX.utils.sheet_add_aoa(
+      wb.Sheets["Products"],
+      [["P001", "Signal Light", "Pic-13", "Electrical", 250, "Senlo", "pcs"]],
+      { origin: "A2" },
+    );
+    XLSX.utils.sheet_add_aoa(
+      wb.Sheets["Purchases"],
+      [
+        ["PO-101", "P001", "Signal Light", "2026-01-10", 500, "sea", "2026-01-25", "2026-03-01", "2026-03-05", "received", ""],
+        ["PO-102", "P001", "", "2026-11-20", 800, "air", "", "2027-01-10", "", "shipped", ""],
+      ],
+      { origin: "A2" },
+    );
+
+    const out = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
+    const reparsed = XLSX.read(out, { type: "buffer" });
+    const parsed = parseTemplateWorkbook(reparsed);
+
+    expect(parsed.purchaseOrders).not.toBeNull();
+    expect(parsed.purchaseOrders!.orders).toHaveLength(2);
+    const first = parsed.purchaseOrders!.orders[0];
+    expect(first.ref).toBe("PO-101");
+    expect(first.orderDate).toBe("2026-01-10");
+    expect(first.qty).toBe(500);
+    expect(first.mode).toBe("sea");
+    expect(first.etaDate).toBe("2026-03-01");
+    expect(first.status).toBe("received");
+    expect(parsed.purchaseOrders!.orders[1].mode).toBe("air");
+    expect(parsed.purchaseOrders!.orders[1].status).toBe("shipped");
+  });
+});
+
+describe("template without a Purchases sheet", () => {
+  it("returns purchaseOrders null instead of failing", () => {
+    const parsed = parseTemplateWorkbook(workbook({ Products: products, Sales: sales, Orders: orders }));
+    expect(parsed.purchaseOrders).toBeNull();
+    expect(parsed.currentStock).toBeNull();
+  });
 });

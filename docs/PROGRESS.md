@@ -1,5 +1,27 @@
 # PROGRESS
 
+- Phase 2 (festival roadmap) code complete: migration 0008 creates
+  purchase_orders (ref, product, order date, qty, sea/air mode, ship date,
+  ETA, received date, status; one PO per ref per owner, blank refs are
+  quick entries) with owner-only RLS + grants, and adds sea_shipping_days /
+  air_shipping_days (35 / 7 defaults) to business_settings. New pure module
+  src/lib/forecast/in-transit.ts: arrivingBefore() = open POs
+  (ordered/shipped) with ETA ≤ date per product — the ONLY arriving-stock
+  source when a product has POs (will_receive fallback stays for legacy
+  data; order_rows.projected is never used); openWithoutEta() reports
+  ordered-but-undated units on the forecast page; leadTimeReport() averages
+  the last 5 completed orders per mode vs the Settings days and only
+  reports, never overwrites. Purchases sheet added to the template (parser
+  accepts ISO / DD/MM/YYYY / Excel serial dates; duplicate-ref warning);
+  Settings gains a Purchase orders card (add / edit / delete rows, fill
+  from sheet, changed-row highlight) and the lead-time report block.
+  Dashboard honesty fix (audit D-8): the old "Order-list units" card that
+  added projected + ordered + will_receive + actual together is split into
+  "Planned procurement (projected + order)" and "Stock on hand" (latest
+  Actual Stock per product) — the China projection no longer sits next to
+  sales. 102 tests green (26 new: parser, arrivingBefore, lead-time),
+  typecheck + build clean. Owner to do: run 0008 in Supabase, add five
+  real orders on Settings → Purchase orders.
 - Phase 1 (festival roadmap) code complete: migration 0006 adds
   opening_stock / stock_received / closing_stock / other_adjustments /
   data_quality to sales_rows, unit to products, and the stock_snapshots

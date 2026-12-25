@@ -9,6 +9,11 @@ import {
   type ForecastResult,
   type SalesPoint,
 } from "@/lib/forecast/engine";
+import {
+  arrivingBefore,
+  openWithoutEta,
+  type PurchaseOrderLite,
+} from "@/lib/forecast/in-transit";
 import AnimatedNumber from "@/components/dashboard/animated-number";
 import ForecastTable from "@/components/forecast/forecast-table";
 
@@ -40,6 +45,18 @@ interface OrderRow {
   kind: string;
   month: string;
   qty: number | string;
+}
+
+interface PurchaseOrderRow {
+  product_id: string;
+  ref: string | null;
+  qty: number | string;
+  mode: string | null;
+  order_date: string | null;
+  ship_date: string | null;
+  eta_date: string | null;
+  received_date: string | null;
+  status: string;
 }
 
 function SetupNotice({ title, children }: { title: string; children: ReactNode }) {
@@ -157,6 +174,36 @@ export default async function ForecastPage({
     // 0006 not applied yet — the order_rows fallback still works.
   }
 
+  // China purchase orders (migration 0008): the in-transit source. When the
+  // table is not migrated yet, arriving stock falls back to the old order-file
+  // will_receive column below — the page never blocks on the new table.
+  const purchaseOrders: PurchaseOrderLite[] = [];
+  try {
+    const poRows = await fetchAllRows<PurchaseOrderRow>(
+      supabase,
+      "purchase_orders",
+      "product_id,ref,qty,mode,order_date,ship_date,eta_date,received_date,status",
+    );
+    for (const row of poRows) {
+      purchaseOrders.push({
+        productId: row.product_id,
+        ref: row.ref,
+        qty: Number(row.qty) || 0,
+        mode: row.mode === "sea" || row.mode === "air" ? row.mode : null,
+        orderDate: row.order_date,
+        shipDate: row.ship_date,
+        etaDate: row.eta_date,
+        receivedDate: row.received_date,
+        status:
+          row.status === "shipped" || row.status === "received" || row.status === "cancelled"
+            ? row.status
+            : "ordered",
+      });
+    }
+  } catch {
+    // 0008 not applied yet — the will_receive fallback still works.
+  }
+
   if (!target) {
     return (
       <section className="rounded-2xl border border-slate-200 bg-white p-6">
@@ -183,6 +230,14 @@ export default async function ForecastPage({
 
   const currentMonth = today.slice(0, 7);
   const targetMonth = target.date.slice(0, 7);
+
+  // In-transit per product from purchase orders (migration 0008). Open POs
+  // (ordered/shipped) with an ETA on or before the festival date count as
+  // arriving; received POs are already inside the current-stock snapshot.
+  const poArriving = arrivingBefore(purchaseOrders, target.date);
+  const poByProduct = new Set(purchaseOrders.map((po) => po.productId));
+  const poUndated = openWithoutEta(purchaseOrders);
+  const undatedUnits = [...poUndated.values()].reduce((t, q) => t + q, 0);
 
   const results: ForecastResult[] = products.map((product) => {
     const history: SalesPoint[] = (salesByProduct.get(product.id) ?? [])
@@ -225,16 +280,22 @@ export default async function ForecastPage({
           ? Number(latestActual.qty) || 0
           : 0;
 
-    const arrivingStock = orders
-      .filter((o) => {
-        const month = String(o.month).slice(0, 7);
-        return (
-          o.kind === "will_receive" &&
-          month >= currentMonth &&
-          month <= targetMonth
-        );
-      })
-      .reduce((total, o) => total + (Number(o.qty) || 0), 0);
+    // Arriving stock: purchase orders when the product has any (open or
+    // received); the old order-file will_receive column otherwise. The China
+    // order list's projected column is never used (audit D-7).
+    const hasPurchaseOrders = poByProduct.has(product.id);
+    const arrivingStock = hasPurchaseOrders
+      ? poArriving.get(product.id) ?? 0
+      : orders
+          .filter((o) => {
+            const month = String(o.month).slice(0, 7);
+            return (
+              o.kind === "will_receive" &&
+              month >= currentMonth &&
+              month <= targetMonth
+            );
+          })
+          .reduce((total, o) => total + (Number(o.qty) || 0), 0);
 
     return computeForecast({
       productId: product.id,
@@ -335,8 +396,16 @@ export default async function ForecastPage({
       {noStock > 0 && (
         <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
           {noStock} product{noStock === 1 ? "" : "s"} have no stock or arriving data, so
-          the order quantity assumes zero on hand. Fill the Actual Stock / Will Receive
-          columns in the template for a tighter plan.
+          the order quantity assumes zero on hand. Fill the Current Stock sheet in the
+          template, or add purchase orders in Settings, for a tighter plan.
+        </p>
+      )}
+
+      {undatedUnits > 0 && (
+        <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+          {undatedUnits.toLocaleString()} unit{undatedUnits === 1 ? " is" : "s are"} on open
+          purchase orders with no expected arrival date, so not counted as arriving. Add
+          the ETA in Settings → Purchase orders to include them.
         </p>
       )}
 
