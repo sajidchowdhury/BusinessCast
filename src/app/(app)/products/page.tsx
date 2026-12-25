@@ -1,11 +1,12 @@
 import Link from "next/link";
 import { createClient } from "@/lib/supabase/server";
-import { fetchAllRows } from "@/lib/supabase/fetch-all";
 import { classifyMonths } from "@/lib/forecast/imputation";
 import type { SalesPoint } from "@/lib/forecast/engine";
 import ProductTable, { type ProductRow } from "./product-table";
 
 export const dynamic = "force-dynamic";
+
+const PAGE_SIZE = 50;
 
 interface ProductDbRow {
   id: string;
@@ -13,6 +14,7 @@ interface ProductDbRow {
   code: string | null;
   pic_no: string | null;
   category: string | null;
+  units_sold: number | string | null;
 }
 
 interface SalesDbRow {
@@ -26,133 +28,191 @@ interface SalesDbRow {
   data_quality: string | null;
 }
 
-export default async function ProductsPage() {
+/**
+ * Sales rows for a set of products only. The Products screen used to load
+ * every sales row in the database to rank the catalogue; now it loads the
+ * rows behind the visible page (~50 products x 24 months = 2 round trips).
+ */
+async function fetchSalesFor(
+  supabase: Awaited<ReturnType<typeof createClient>>,
+  ids: string[],
+): Promise<SalesDbRow[]> {
+  if (ids.length === 0) return [];
+  const PAGE = 1000;
+  const { count, error: countError } = await supabase
+    .from("sales_rows")
+    .select("id", { count: "exact", head: true })
+    .in("product_id", ids);
+  if (countError) throw new Error(countError.message);
+
+  const out: SalesDbRow[] = [];
+  let from = 0;
+  while (from < (count ?? 0)) {
+    const { data, error } = await supabase
+      .from("sales_rows")
+      .select(
+        "product_id,month,qty,stockout,stock_on_hand,stock_received,closing_stock,data_quality",
+      )
+      .in("product_id", ids)
+      .order("id", { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (error) throw new Error(error.message);
+    const got = data?.length ?? 0;
+    if (got === 0) break;
+    out.push(...(data as SalesDbRow[]));
+    from += got;
+  }
+  return out;
+}
+
+function setupNotice(title: string, body: string) {
+  return (
+    <section className="rounded-2xl border border-amber-200 bg-amber-50 p-6">
+      <h1 className="text-lg font-bold text-amber-900">{title}</h1>
+      <p className="mt-2 text-sm text-amber-800">{body}</p>
+      <a
+        href="https://supabase.com/dashboard/project/_/sql"
+        target="_blank"
+        rel="noreferrer"
+        className="mt-4 inline-block rounded-lg bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800"
+      >
+        Open the Supabase SQL Editor
+      </a>
+    </section>
+  );
+}
+
+export default async function ProductsPage({
+  searchParams,
+}: {
+  searchParams: Promise<{ page?: string; q?: string; sort?: string }>;
+}) {
+  const { page: pageParam, q, sort } = await searchParams;
   const supabase = await createClient();
 
+  const search = (q ?? "").trim().toLowerCase();
+  const sortKey = sort === "name" ? "name" : "units";
+  const requestedPage = Math.max(1, Number(pageParam) || 1);
+
+  // 1. The catalogue with its unit totals — one query. products is small
+  //    (hundreds of rows); it was the 12k sales rows that made this slow.
   let products: ProductDbRow[] = [];
+  try {
+    const { data, error } = await supabase
+      .from("products")
+      .select("id,name,code,pic_no,category,units_sold")
+      .order("units_sold", { ascending: false, nullsFirst: false })
+      .order("name", { ascending: true });
+    if (error) throw error;
+    products = (data ?? []) as ProductDbRow[];
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Could not load products.";
+    if (/units_sold|42703/i.test(message)) {
+      return setupNotice(
+        "One more setup step",
+        "Product totals need migration 0010_product_units.sql. Run it in the Supabase SQL Editor, then refresh — the Products screen loads in two queries instead of paging through every sales row.",
+      );
+    }
+    return setupNotice("Could not load products", message);
+  }
+
+  const grandTotal = products.reduce((t, p) => t + (Number(p.units_sold) || 0), 0);
+
+  // ABC by cumulative share of units, over the whole catalogue and in unit
+  // order — so a product's class does not change as you page.
+  let cumulative = 0;
+  const all: ProductRow[] = products.map((p) => {
+    const units = Number(p.units_sold) || 0;
+    const share = grandTotal > 0 ? (units / grandTotal) * 100 : 0;
+    cumulative += share;
+    return {
+      id: p.id,
+      name: p.name,
+      code: p.code,
+      pic: p.pic_no,
+      category: p.category,
+      units,
+      share,
+      abc: grandTotal > 0 ? (cumulative <= 80 ? "A" : cumulative <= 95 ? "B" : "C") : "C",
+      monthsObserved: 0,
+      censoredMonths: 0,
+      censoredShare: 0,
+      likelyPartialMonths: 0,
+    };
+  });
+
+  const filtered = search
+    ? all.filter(
+        (r) =>
+          r.name.toLowerCase().includes(search) ||
+          (r.code ?? "").toLowerCase().includes(search) ||
+          (r.category ?? "").toLowerCase().includes(search),
+      )
+    : all;
+
+  if (sortKey === "name") filtered.sort((a, b) => a.name.localeCompare(b.name));
+
+  const pages = Math.max(1, Math.ceil(filtered.length / PAGE_SIZE));
+  const page = Math.min(requestedPage, pages);
+  const slice = filtered.slice((page - 1) * PAGE_SIZE, page * PAGE_SIZE);
+
+  // 2. Censoring stats for the visible page only.
   let salesRows: SalesDbRow[] = [];
   try {
-    [products, salesRows] = await Promise.all([
-      fetchAllRows<ProductDbRow>(supabase, "products", "id,name,code,pic_no,category"),
-      fetchAllRows<SalesDbRow>(
-        supabase,
-        "sales_rows",
-        "product_id,month,qty,stockout,stock_on_hand,stock_received,closing_stock,data_quality",
-      ),
-    ]);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Could not load your data.";
-    return (
-      <section className="rounded-2xl border border-amber-200 bg-amber-50 p-6">
-        <h1 className="text-lg font-bold text-amber-900">Import data is not ready</h1>
-        <p className="mt-2 text-sm text-amber-800">
-          {/relation .* does not exist|42P01/i.test(message)
-            ? "The import tables are not in your database yet. Run migrations 0002-0004 in the Supabase SQL Editor, then refresh this page."
-            : message}
-        </p>
-        <a
-          href="https://supabase.com/dashboard/project/_/sql"
-          target="_blank"
-          rel="noreferrer"
-          className="mt-4 inline-block rounded-lg bg-amber-700 px-4 py-2 text-sm font-semibold text-white hover:bg-amber-800"
-        >
-          Open the Supabase SQL Editor
-        </a>
-      </section>
+    salesRows = await fetchSalesFor(
+      supabase,
+      slice.map((r) => r.id),
     );
+  } catch (err) {
+    const message = err instanceof Error ? err.message : "Could not load sales rows.";
+    if (/relation .* does not exist|42P01/i.test(message)) {
+      return setupNotice(
+        "Import data is not ready",
+        "The import tables are not in your database yet. Run migrations 0002-0004 in the Supabase SQL Editor, then refresh this page.",
+      );
+    }
+    return setupNotice("Could not load sales rows", message);
   }
 
-  const totals = new Map<string, number>();
-  for (const row of salesRows) {
-    totals.set(row.product_id, (totals.get(row.product_id) ?? 0) + (Number(row.qty) || 0));
-  }
-  const grandTotal = [...totals.values()].reduce((total, value) => total + value, 0);
-
-  // Censoring report per product (Phase 4): how many of the product's months
-  // were censored (stockout flag, zero closing stock, zero stock on hand, or
-  // a continuity-filled missing month) and how many look only likely partial.
   const salesByProduct = new Map<string, SalesDbRow[]>();
   for (const row of salesRows) {
     const list = salesByProduct.get(row.product_id) ?? [];
     list.push(row);
     salesByProduct.set(row.product_id, list);
   }
-  const censorStats = new Map<
-    string,
-    { monthsObserved: number; censored: number; likelyPartial: number }
-  >();
+
   let allMonths = 0;
   let allCensored = 0;
-  for (const product of products) {
-    const history: SalesPoint[] = (salesByProduct.get(product.id) ?? []).map((row) => ({
-      month: String(row.month).slice(0, 7),
-      qty: Number(row.qty) || 0,
-      stockout: Boolean(row.stockout),
+  for (const row of slice) {
+    const history: SalesPoint[] = (salesByProduct.get(row.id) ?? []).map((r) => ({
+      month: String(r.month).slice(0, 7),
+      qty: Number(r.qty) || 0,
+      stockout: Boolean(r.stockout),
       stockOnHand:
-        row.stock_on_hand === null || row.stock_on_hand === undefined
+        r.stock_on_hand === null || r.stock_on_hand === undefined
           ? null
-          : Number(row.stock_on_hand),
+          : Number(r.stock_on_hand),
       stockReceived:
-        row.stock_received === null || row.stock_received === undefined
+        r.stock_received === null || r.stock_received === undefined
           ? null
-          : Number(row.stock_received),
+          : Number(r.stock_received),
       closingStock:
-        row.closing_stock === null || row.closing_stock === undefined
+        r.closing_stock === null || r.closing_stock === undefined
           ? null
-          : Number(row.closing_stock),
-      dataQuality: (row.data_quality as SalesPoint["dataQuality"]) ?? null,
+          : Number(r.closing_stock),
+      dataQuality: (r.data_quality as SalesPoint["dataQuality"]) ?? null,
     }));
     const classified = classifyMonths(history);
     const censored = classified.filter((r) => r.monthClass === "censored").length;
-    const likelyPartial = classified.filter((r) => r.monthClass === "likely-partial").length;
-    censorStats.set(product.id, {
-      monthsObserved: classified.length,
-      censored,
-      likelyPartial,
-    });
+    row.monthsObserved = classified.length;
+    row.censoredMonths = censored;
+    row.censoredShare =
+      classified.length > 0 ? Math.round((censored / classified.length) * 100) : 0;
+    row.likelyPartialMonths = classified.filter((r) => r.monthClass === "likely-partial").length;
     allMonths += classified.length;
     allCensored += censored;
   }
-  const overallShare =
-    allMonths > 0 ? Math.round((allCensored / allMonths) * 100) : 0;
-
-  const sorted: ProductRow[] = products
-    .map((product) => {
-      const units = totals.get(product.id) ?? 0;
-      const stats = censorStats.get(product.id) ?? {
-        monthsObserved: 0,
-        censored: 0,
-        likelyPartial: 0,
-      };
-      return {
-        id: product.id,
-        name: product.name,
-        code: product.code,
-        pic: product.pic_no,
-        category: product.category,
-        units,
-        share: grandTotal > 0 ? (units / grandTotal) * 100 : 0,
-        abc: "C" as const,
-        monthsObserved: stats.monthsObserved,
-        censoredMonths: stats.censored,
-        censoredShare:
-          stats.monthsObserved > 0
-            ? Math.round((stats.censored / stats.monthsObserved) * 100)
-            : 0,
-        likelyPartialMonths: stats.likelyPartial,
-      };
-    })
-    .sort((a, b) => b.units - a.units);
-
-  let cumulative = 0;
-  const rows: ProductRow[] = sorted.map((row) => {
-    if (grandTotal === 0) return row;
-    cumulative += row.share;
-    return {
-      ...row,
-      abc: cumulative <= 80 ? "A" : cumulative <= 95 ? "B" : "C",
-    };
-  });
+  const overallShare = allMonths > 0 ? Math.round((allCensored / allMonths) * 100) : 0;
 
   return (
     <div className="space-y-6">
@@ -160,10 +220,10 @@ export default async function ProductsPage() {
         <div>
           <h1 className="text-2xl font-bold tracking-tight">Products</h1>
           <p className="mt-1 text-sm text-slate-600">
-            {products.length} products · {grandTotal.toLocaleString()} units sold · ABC
-            ranking by units (A = top 80%, B = next 15%, C = last 5%).
+            {all.length.toLocaleString()} products · {grandTotal.toLocaleString()} units sold ·
+            ABC ranking by units (A = top 80%, B = next 15%, C = last 5%).
             {allMonths > 0
-              ? ` Censoring report: ${allCensored} of ${allMonths.toLocaleString()} product-months censored (${overallShare}%) — demand for those months is estimated, never read as low sales.`
+              ? ` Censoring on this page: ${allCensored} of ${allMonths.toLocaleString()} product-months (${overallShare}%) — demand for those months is estimated, never read as low sales.`
               : ""}
           </p>
         </div>
@@ -183,7 +243,15 @@ export default async function ProductsPage() {
       )}
 
       <section className="rounded-2xl border border-slate-200 bg-white p-4 shadow-sm sm:p-5">
-        <ProductTable rows={rows} grandTotal={grandTotal} />
+        <ProductTable
+          rows={slice}
+          grandTotal={grandTotal}
+          total={filtered.length}
+          page={page}
+          pages={pages}
+          search={search}
+          sort={sortKey}
+        />
       </section>
     </div>
   );

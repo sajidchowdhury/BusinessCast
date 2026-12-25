@@ -1,6 +1,6 @@
 # Performance & UX backlog
 
-Date: 2026-12-25 · Status: 2 of 5 done, 3 planned
+Date: 2026-12-25 · Status: 4 of 5 done, 1 in progress
 Owner-facing tracker for the "the app is slow and some things are missing" round
 of work. Each item has the diagnosis (with the evidence that produced it), the
 fix, the files it touches, and an effort estimate. Tick things off here rather
@@ -43,7 +43,7 @@ feature.
 
 ---
 
-## 2. Products, Forecast and Planner take too long to load — PLANNED (next)
+## 2. Products, Forecast and Planner take too long to load — PRODUCTS DONE
 
 **Diagnosis.** All three pages call `fetchAllRows()`, which pages an entire
 table into memory before rendering anything:
@@ -59,7 +59,21 @@ Forecast page additionally runs 496 forecasts (each imputing censored months,
 building a season index and scoring past windows) before it can answer. It gets
 worse with every month of history — the opposite of what should happen.
 
-**Fix, in order of payoff.**
+**Products — done.** The page now makes **two** queries instead of paging the
+whole sales table: one for the catalogue with its unit totals (products is
+only hundreds of rows), one for the sales rows behind the visible page. Page
+size is 50. Search, sort and the page number live in the URL, so they are
+shareable and the server always knows which 50 products to fetch stats for.
+ABC is still computed over the whole catalogue, in unit order, so a product's
+class does not change as you page.
+
+Requires **migration `0010_product_units.sql`**, which adds
+`products.units_sold` and keeps it current with a trigger. Until it is run the
+screen shows the usual "one more setup step" notice. The trigger recomputes one
+product per affected row (a sum over ~24 rows), so a full 12k-row import takes
+a few seconds longer — the trade for a Products screen that opens instantly.
+
+**Forecast and Planner — still planned.**
 
 1. **Paginate the query, not the render.** Replace `fetchAllRows` with
    `.range(from, from + 49)` plus a `count: "exact", head: true` request, and
@@ -74,7 +88,10 @@ worse with every month of history — the opposite of what should happen.
    original spec asked for.
 5. **Planner** follows the same shape once Forecast is done.
 
-**Effort.** 2–3 sessions. Items 1–2 are one session and fix the worst of it.
+**Effort.** Products took one session. Forecast and Planner are 1–2 more:
+they need the same treatment plus, for Forecast, either per-page computation or
+a `forecast_results` cache table keyed by `(product_id, festival, import_id)`.
+Doing the maths for 496 products on every request is the remaining cost there.
 
 **Acceptance.** Each page under 1.5 s with 500 products and 24 months; the
 first 50 rows visible without waiting for the rest; search returns in under
@@ -158,8 +175,8 @@ import already handles through the Closing Stock / Stock on Hand columns.
 | 1 | Dashboard load time | **Done** | — |
 | 5 | Current-stock card | **Done** | — |
 | 3 | Calendar create / delete | **Done** | — |
-| 2 | Products pagination + search | Next | 1 session |
-| 2 | Forecast / Planner pagination + caching | Then | 1–2 sessions |
+| 2 | Products pagination + search | **Done** | — |
+| 2 | Forecast / Planner pagination + caching | Next | 1–2 sessions |
 | 4 | Purchase-order Excel import + template | Then | 1–2 sessions |
 | 3 | Make a new calendar kind forecastable | Backlog | 1 session |
 

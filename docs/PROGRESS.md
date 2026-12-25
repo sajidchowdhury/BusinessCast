@@ -45,9 +45,10 @@ problem.** Monthly seasonality for festival months cannot be identified from
 ### Also done today: performance and UX round
 
 `docs/PERFORMANCE_UX_BACKLOG.md` tracks it. Done: the dashboard no longer sums
-the whole database (one query instead of ~30), the calendar can create and
-delete events, and the redundant current-stock card is off Settings. Next:
-pagination for Products, Forecast and Planner.
+the whole database (one query instead of ~30), Products pages 50 at a time and
+fetches sales rows only for the visible page (needs migration 0010), the
+calendar can create and delete events, and the redundant current-stock card is
+off Settings. Next: pagination for Forecast and Planner.
 
 ### Highest-value data to add next (with the measured effect)
 

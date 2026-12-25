@@ -1,6 +1,5 @@
 "use client";
 
-import { useMemo, useState } from "react";
 import Link from "next/link";
 
 export interface ProductRow {
@@ -19,7 +18,7 @@ export interface ProductRow {
   likelyPartialMonths: number;
 }
 
-type SortKey = "name" | "units" | "share";
+type SortKey = "name" | "units";
 
 function abcBadge(abc: "A" | "B" | "C"): string {
   if (abc === "A") return "bg-teal-50 text-teal-700 ring-1 ring-teal-200";
@@ -27,58 +26,71 @@ function abcBadge(abc: "A" | "B" | "C"): string {
   return "bg-slate-100 text-slate-600 ring-1 ring-slate-200";
 }
 
+/**
+ * Search, sort and paging live in the URL, so the server fetches one page of
+ * products and only their sales rows. The old table filtered and sorted a
+ * fully-loaded catalogue in the browser, which meant shipping every row.
+ */
 export default function ProductTable({
   rows,
   grandTotal,
+  total,
+  page,
+  pages,
+  search,
+  sort,
 }: {
   rows: ProductRow[];
   grandTotal: number;
+  /** Products matching the current search, across all pages. */
+  total: number;
+  page: number;
+  pages: number;
+  search: string;
+  sort: SortKey;
 }) {
-  const [query, setQuery] = useState("");
-  const [sortKey, setSortKey] = useState<SortKey>("units");
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
-
-  const visible = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const filtered = q
-      ? rows.filter(
-          (r) =>
-            r.name.toLowerCase().includes(q) ||
-            (r.code ?? "").toLowerCase().includes(q) ||
-            (r.category ?? "").toLowerCase().includes(q),
-        )
-      : rows;
-    return [...filtered].sort((a, b) => {
-      let cmp = 0;
-      if (sortKey === "name") cmp = a.name.localeCompare(b.name);
-      else cmp = a[sortKey] - b[sortKey];
-      return sortDir === "asc" ? cmp : -cmp;
-    });
-  }, [rows, query, sortKey, sortDir]);
-
-  function toggleSort(key: SortKey) {
-    if (sortKey === key) setSortDir((d) => (d === "asc" ? "desc" : "asc"));
-    else {
-      setSortKey(key);
-      setSortDir(key === "name" ? "asc" : "desc");
-    }
-  }
-
   const thButton =
     "inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-800";
-  const arrow = (key: SortKey) => (sortKey === key ? (sortDir === "asc" ? " ↑" : " ↓") : "");
+  const arrow = (key: SortKey) => (sort === key ? " ↓" : "");
+  const href = (next: Partial<{ page: number; q: string; sort: SortKey }>) => {
+    const params = new URLSearchParams();
+    const p = next.page ?? page;
+    const q = next.q ?? search;
+    const s = next.sort ?? sort;
+    if (p > 1) params.set("page", String(p));
+    if (q) params.set("q", q);
+    if (s === "name") params.set("sort", "name");
+    const qs = params.toString();
+    return qs ? `/products?${qs}` : "/products";
+  };
+
+  const first = total === 0 ? 0 : (page - 1) * 50 + 1;
+  const last = Math.min(page * 50, total);
 
   return (
     <div className="mt-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search product, code or category"
-          className="w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-100"
-        />
+        <form action="/products" method="get" className="flex w-full max-w-sm items-center gap-2">
+          {sort === "name" ? <input type="hidden" name="sort" value="name" /> : null}
+          <input
+            name="q"
+            defaultValue={search}
+            placeholder="Search product, code or category"
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-100"
+          />
+          {search ? (
+            <Link
+              href={href({ q: "", page: 1 })}
+              className="text-xs font-medium text-slate-500 hover:text-slate-800"
+            >
+              Clear
+            </Link>
+          ) : null}
+        </form>
         <p className="text-xs text-slate-500">
-          {visible.length} of {rows.length} products · {grandTotal.toLocaleString()} units
+          {total === 0
+            ? "No products match"
+            : `Showing ${first}–${last} of ${total.toLocaleString()} · ${grandTotal.toLocaleString()} units`}
         </p>
       </div>
 
@@ -87,30 +99,26 @@ export default function ProductTable({
           <thead className="bg-slate-50 text-slate-500">
             <tr>
               <th className="px-3 py-2.5">
-                <button type="button" onClick={() => toggleSort("name")} className={thButton}>
+                <Link href={href({ sort: "name", page: 1 })} className={thButton}>
                   Product{arrow("name")}
-                </button>
+                </Link>
               </th>
               <th className="px-3 py-2.5">Code</th>
               <th className="px-3 py-2.5">Pic</th>
               <th className="px-3 py-2.5">Category</th>
               <th className="px-3 py-2.5 text-right">
-                <button type="button" onClick={() => toggleSort("units")} className={thButton}>
+                <Link href={href({ sort: "units", page: 1 })} className={thButton}>
                   Units{arrow("units")}
-                </button>
+                </Link>
               </th>
-              <th className="px-3 py-2.5 text-right">
-                <button type="button" onClick={() => toggleSort("share")} className={thButton}>
-                  Share{arrow("share")}
-                </button>
-              </th>
+              <th className="px-3 py-2.5 text-right">Share</th>
               <th className="px-3 py-2.5 text-right">ABC</th>
               <th className="px-3 py-2.5 text-right">Censored</th>
               <th className="px-3 py-2.5 text-right">Forecast</th>
             </tr>
           </thead>
           <tbody>
-            {visible.map((row) => (
+            {rows.map((row) => (
               <tr key={row.id} className="border-t border-slate-100 hover:bg-slate-50/70">
                 <td className="px-3 py-2.5 font-medium text-slate-800">{row.name}</td>
                 <td className="px-3 py-2.5 text-slate-500">{row.code ?? "—"}</td>
@@ -158,11 +166,51 @@ export default function ProductTable({
         </table>
       </div>
 
-      {visible.length === 0 && (
+      {rows.length === 0 && (
         <p className="mt-3 rounded-lg bg-slate-50 p-3 text-center text-xs text-slate-500">
-          No products match “{query}”. Import sales data or clear the search.
+          No products match “{search}”. Import sales data or clear the search.
         </p>
       )}
+
+      {pages > 1 ? (
+        <nav
+          aria-label="Products pages"
+          className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <p className="text-slate-500">
+            Page {page} of {pages}
+          </p>
+          <div className="flex items-center gap-1">
+            {page > 1 ? (
+              <Link
+                href={href({ page: page - 1 })}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-600 hover:border-teal-600"
+              >
+                ← Previous
+              </Link>
+            ) : (
+              <span className="cursor-not-allowed rounded-lg border border-slate-100 px-3 py-1.5 text-slate-300">
+                ← Previous
+              </span>
+            )}
+            <span className="px-2 text-slate-400">
+              {page} / {pages}
+            </span>
+            {page < pages ? (
+              <Link
+                href={href({ page: page + 1 })}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-600 hover:border-teal-600"
+              >
+                Next →
+              </Link>
+            ) : (
+              <span className="cursor-not-allowed rounded-lg border border-slate-100 px-3 py-1.5 text-slate-300">
+                Next →
+              </span>
+            )}
+          </div>
+        </nav>
+      ) : null}
     </div>
   );
 }
