@@ -1,6 +1,6 @@
 # BusinessCast — Festival-Wise Forecasting Roadmap
 
-Version: 1.0 · Date: 2026-12-26 · Status: IN PROGRESS — Phases 1–4 code complete (migrations 0006–0008 to run in Supabase; Phase 4 needs no migration)
+Version: 1.0 · Date: 2026-12-26 · Status: IN PROGRESS — Phases 1–5 code complete (migrations 0006–0008 to run in Supabase; Phases 4–5 need no migration)
 Companion docs: `docs/SPEC.md` (architecture) · `docs/FORECAST_AUDIT.md` (audit evidence for every claim here)
 
 **Agreed direction (owner decision, supersedes the audit's year-round plan):**
@@ -25,7 +25,7 @@ a phase before its dependencies are done.
 | 2 | Purchase history & in-transit shipments (China orders) | — | CODE COMPLETE — run migration 0008 in Supabase; add POs on Settings → Purchase orders |
 | 3 | Bangladesh + China festival calendar with real dates and durations | — | CODE COMPLETE — run migration 0007 in Supabase; confirm the 'expected' dates after moon sighting / the State Council announcement |
 | 4 | Stockout detection & demand imputation | 1 | CODE COMPLETE — no migration needed (imputed demand is computed at read time) |
-| 5 | Festival forecast engine v2 (season × festival separation, ranges) | 1, 3, 4 | NOT STARTED |
+| 5 | Festival forecast engine v2 (season × festival separation, ranges) | 1, 3, 4 | CODE COMPLETE — no migration needed (season index and ranges are computed at read time) |
 | 6 | Sea/air order decision, China-shutdown-aware timeline | 2, 3, 5 | NOT STARTED |
 | 7 | Festival Planner screen + backtest & confidence report | 5, 6 | NOT STARTED |
 
@@ -406,30 +406,34 @@ report states the censor share honestly. **Met:** asserted by test
 seasons, with honest ranges.
 
 Tasks:
-- [ ] `src/lib/forecast/season.ts` (new, pure): month-of-year index with
+- [x] `src/lib/forecast/season.ts` (new, pure): month-of-year index with
       shrinkage (§4 step 1); festival months and censored months excluded from
       the season estimate.
-- [ ] `engine.ts`: uplift measured within-season (§4 step 2), clamp [0.5, 3]
+- [x] `engine.ts`: uplift measured within-season (§4 step 2), clamp [0.5, 3]
       kept; insufficient-evidence fallback to the current combined index with
       `evidence: 'insufficient'` in the explanation (audit D-3 contract).
-- [ ] Pooled first-window evidence (audit D-7): products with no usable prior
+- [x] Pooled first-window evidence (audit D-7): products with no usable prior
       window borrow the pooled festival-kind ratio, flagged `pooled`.
-- [ ] Damped trend term (§4 step 3) with evidence gate; manual growth
+- [x] Damped trend term (§4 step 3) with evidence gate; manual growth
       setting wins when learned evidence is thin.
-- [ ] P50 / P90 range output (§4 step 4) with spread floor 25%; confidence
+- [x] P50 / P90 range output (§4 step 4) with spread floor 25%; confidence
       rules unchanged but now able to reach High with pooled windows marked.
-- [ ] The output remains **festival-window only** — no monthly grid is
+- [x] The output remains **festival-window only** — no monthly grid is
       generated anywhere (scope decision at the top of this document).
-- [ ] Tests: synthetic 3-year series where Eid moves Feb→Jul must yield the
+- [x] Tests: synthetic 3-year series where Eid moves Feb→Jul must yield the
       same festival uplift and a different seasonal profile; shrinkage tests;
-      pooled-flag tests; all 57 existing tests keep passing.
+      pooled-flag tests; all 142 pre-existing tests kept passing (162 green,
+      20 new), typecheck + build clean.
 
 **Files:** new `src/lib/forecast/season.ts`; `engine.ts`; forecast page
 (range columns + pooled badge in "Why?").
 **Depends on:** Phases 1, 3, 4.
 **Done when:** the moving-festival test passes; the forecast table shows P50
 and P90 with a "Why?" that names base, season, uplift (own or pooled), trend
-and evidence counts.
+and evidence counts. **Met:** asserted by tests (same 3.0× uplift for the Feb
+and Jul windows on the moving series; separated model forecasts 607 for the
+July season vs 900 had Eid stayed in February; the table shows P50 and P90 and
+the "Why?" names every component).
 
 ### Phase 6 — Sea/air order decision & China-aware timeline (inputs 6, 7)
 

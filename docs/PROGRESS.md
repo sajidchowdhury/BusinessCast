@@ -1,5 +1,35 @@
 # PROGRESS
 
+- Phase 5 (festival roadmap) code complete: festival forecast engine v2 —
+  season × festival separation with honest ranges. New pure module
+  src/lib/forecast/season.ts: a month-of-year season index learned from clean
+  months only (censored months and festival-window months never inform it),
+  shrunk toward 1 by evidence (weight n/(n+2)), plus a damped Theil–Sen trend
+  on annual clean medians (×0.8 damping, clamped −30%/+50%). The engine now
+  measures the festival uplift WITHIN season (audit D-3 closed): each past
+  window's demand is compared against season-expected demand (base × Σ season
+  index over the window's usable months), so a festival moving between
+  seasons transfers only the festival effect — asserted by a synthetic 3-year
+  test where Eid moves Feb→Jul and both windows yield exactly 3.0× while the
+  seasonal profile differs (the July forecast is 607 vs 900 had Eid stayed in
+  February). When the evidence cannot support separation (fewer than 2 clean
+  months per window month type, or fewer than 2 own windows with no pooled
+  evidence) the engine falls back to the v1 combined index and says so —
+  every pre-existing numeric expectation still passes unchanged. Products
+  with fewer than 2 usable own windows borrow the pooled festival-kind ratio
+  (buildPooledFestivalRatios, median across products' windows, trusted with
+  ≥ 2 contributing products), flagged `pooled` in the "Why?" and on the
+  backtest sample — the pooled first window now scores, so High confidence is
+  reachable with 2 windows (audit D-7). Output gains P50/P90: P90 = P50 ×
+  (1 + spread) with spread = max(25% floor, observed uplift variance) — the
+  zero-stockout quantity. The learned trend wins over the manual growth
+  setting only when it has 2+ clean years (§4 step 3 gate). Forecast table
+  shows P50 and P90 columns and a pooled badge; the "Why?" names base,
+  season, uplift (own or pooled), trend and evidence counts. Confidence rules
+  unchanged. Output stays festival-window only (no monthly grid). No
+  migration needed — everything is computed at read time. 162 tests green
+  (20 new: moving festival, shrinkage, pooled flags, spread, trend gate,
+  pooled builder), typecheck + build clean.
 - Phase 4 (festival roadmap) code complete: stockout detection & demand
   imputation. New pure module src/lib/forecast/imputation.ts classifies every
   product-month as clean / censored / likely-partial — censored = manual
