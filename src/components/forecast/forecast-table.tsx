@@ -1,15 +1,10 @@
 "use client";
 
-import { Fragment, useMemo, useState } from "react";
+import { Fragment, useState } from "react";
+import Link from "next/link";
 import type { ForecastResult } from "@/lib/forecast/engine";
 
-type SortKey = "name" | "forecast" | "orderQty" | "mape" | "confidence";
-
-const CONFIDENCE_RANK: Record<ForecastResult["confidence"], number> = {
-  High: 3,
-  Medium: 2,
-  Low: 1,
-};
+type SortKey = "orderQty" | "forecast" | "mape" | "name";
 
 function badge(confidence: ForecastResult["confidence"]): string {
   if (confidence === "High") return "bg-teal-50 text-teal-700 ring-1 ring-teal-200";
@@ -17,70 +12,73 @@ function badge(confidence: ForecastResult["confidence"]): string {
   return "bg-rose-50 text-rose-700 ring-1 ring-rose-200";
 }
 
+/**
+ * Search, sort and paging live in the URL, so the server reads one page of
+ * cached forecasts instead of computing the whole catalogue on every visit.
+ */
 export default function ForecastTable({
   results,
+  total,
+  page,
+  pages,
+  search,
+  sort,
   targetName,
   targetDate,
   windowDays,
 }: {
   results: ForecastResult[];
+  total: number;
+  page: number;
+  pages: number;
+  search: string;
+  sort: SortKey;
   targetName: string;
   targetDate: string;
   windowDays: number;
 }) {
-  const [query, setQuery] = useState("");
-  const [sortKey, setSortKey] = useState<SortKey>("orderQty");
-  const [sortDir, setSortDir] = useState<"asc" | "desc">("desc");
   const [expanded, setExpanded] = useState<string | null>(null);
 
-  const rows = useMemo(() => {
-    const q = query.trim().toLowerCase();
-    const filtered = q
-      ? results.filter(
-          (r) =>
-            r.productName.toLowerCase().includes(q) ||
-            (r.productCode ?? "").toLowerCase().includes(q),
-        )
-      : results;
-    return [...filtered].sort((a, b) => {
-      let cmp = 0;
-      if (sortKey === "name") cmp = a.productName.localeCompare(b.productName);
-      else if (sortKey === "confidence") cmp = CONFIDENCE_RANK[a.confidence] - CONFIDENCE_RANK[b.confidence];
-      else if (sortKey === "mape") cmp = (a.mape ?? a.mapePooled ?? 999) - (b.mape ?? b.mapePooled ?? 999);
-      else cmp = a[sortKey] - b[sortKey];
-      return sortDir === "asc" ? cmp : -cmp;
-    });
-  }, [results, query, sortKey, sortDir]);
+  const href = (next: Partial<{ page: number; q: string; sort: SortKey }>) => {
+    const params = new URLSearchParams();
+    const p = next.page ?? page;
+    const q = next.q ?? search;
+    const s = next.sort ?? sort;
+    if (p > 1) params.set("page", String(p));
+    if (q) params.set("q", q);
+    if (s !== "orderQty") params.set("sort", s);
+    const qs = params.toString();
+    return qs ? `/forecast?${qs}` : "/forecast";
+  };
 
-  function toggleSort(key: SortKey) {
-    if (sortKey === key) {
-      setSortDir((d) => (d === "asc" ? "desc" : "asc"));
-    } else {
-      setSortKey(key);
-      setSortDir(key === "name" ? "asc" : "desc");
-    }
-  }
-
-  function arrow(key: SortKey) {
-    if (sortKey !== key) return "";
-    return sortDir === "asc" ? " ↑" : " ↓";
-  }
-
-  const thButton =
+  const thLink =
     "inline-flex items-center gap-1 text-[11px] font-semibold uppercase tracking-wide text-slate-500 hover:text-slate-800";
+  const arrow = (key: SortKey) => (sort === key ? " ↓" : "");
+
+  const first = total === 0 ? 0 : (page - 1) * 50 + 1;
+  const last = Math.min(page * 50, total);
 
   return (
     <div className="mt-4">
       <div className="flex flex-wrap items-center justify-between gap-3">
-        <input
-          value={query}
-          onChange={(e) => setQuery(e.target.value)}
-          placeholder="Search product or code"
-          className="w-full max-w-xs rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-100"
-        />
+        <form action="/forecast" method="get" className="flex w-full max-w-sm items-center gap-2">
+          {sort !== "orderQty" ? <input type="hidden" name="sort" value={sort} /> : null}
+          <input
+            name="q"
+            defaultValue={search}
+            placeholder="Search product or code"
+            className="w-full rounded-lg border border-slate-300 bg-white px-3 py-2 text-sm outline-none focus:border-teal-600 focus:ring-2 focus:ring-teal-100"
+          />
+          {search ? (
+            <Link href={href({ q: "", page: 1 })} className="text-xs font-medium text-slate-500 hover:text-slate-800">
+              Clear
+            </Link>
+          ) : null}
+        </form>
         <p className="text-xs text-slate-500">
-          {rows.length} of {results.length} products · {windowDays}-day window before{" "}
-          {targetName} ({targetDate})
+          {total === 0
+            ? "No products match"
+            : `Showing ${first}–${last} of ${total.toLocaleString()} · ${windowDays}-day window before ${targetName} (${targetDate})`}
         </p>
       </div>
 
@@ -89,42 +87,48 @@ export default function ForecastTable({
           <thead className="bg-slate-50 text-slate-500">
             <tr>
               <th className="px-3 py-2.5">
-                <button type="button" onClick={() => toggleSort("name")} className={thButton}>
+                <Link href={href({ sort: "name", page: 1 })} className={thLink}>
                   Product{arrow("name")}
-                </button>
+                </Link>
               </th>
               <th className="px-3 py-2.5 text-right">Base/mo</th>
-              <th className="px-3 py-2.5 text-right" title="Festival uplift, measured within-season when the season separates (v2), otherwise the combined v1 index">Uplift</th>
-              <th className="px-3 py-2.5 text-right">
-                <button type="button" onClick={() => toggleSort("forecast")} className={thButton}>
-                  P50{arrow("forecast")}
-                </button>
+              <th
+                className="px-3 py-2.5 text-right"
+                title="Festival uplift, measured within-season when the season separates (v2), otherwise the combined v1 index"
+              >
+                Uplift
               </th>
-              <th className="px-3 py-2.5 text-right" title="P90 — the zero-stockout quantity: P50 × (1 + spread), spread floored at 25%">P90</th>
+              <th className="px-3 py-2.5 text-right">
+                <Link href={href({ sort: "forecast", page: 1 })} className={thLink}>
+                  P50{arrow("forecast")}
+                </Link>
+              </th>
+              <th
+                className="px-3 py-2.5 text-right"
+                title="P90 — the zero-stockout quantity: P50 × (1 + spread)"
+              >
+                P90
+              </th>
               <th className="px-3 py-2.5 text-right">Safety</th>
               <th className="px-3 py-2.5 text-right">Stock</th>
               <th className="px-3 py-2.5 text-right">Arriving</th>
               <th className="px-3 py-2.5 text-right">
-                <button type="button" onClick={() => toggleSort("orderQty")} className={thButton}>
+                <Link href={href({ sort: "orderQty", page: 1 })} className={thLink}>
                   Order{arrow("orderQty")}
-                </button>
+                </Link>
               </th>
               <th className="px-3 py-2.5 text-right">Invest</th>
+              <th className="px-3 py-2.5 text-right">Conf.</th>
               <th className="px-3 py-2.5 text-right">
-                <button type="button" onClick={() => toggleSort("confidence")} className={thButton}>
-                  Conf.{arrow("confidence")}
-                </button>
-              </th>
-              <th className="px-3 py-2.5 text-right">
-                <button type="button" onClick={() => toggleSort("mape")} className={thButton}>
+                <Link href={href({ sort: "mape", page: 1 })} className={thLink}>
                   MAPE{arrow("mape")}
-                </button>
+                </Link>
               </th>
               <th className="px-3 py-2.5 text-right">Detail</th>
             </tr>
           </thead>
           <tbody>
-            {rows.map((r) => (
+            {results.map((r) => (
               <Fragment key={r.productId}>
                 <tr className="border-t border-slate-100 hover:bg-slate-50/70">
                   <td className="px-3 py-2.5">
@@ -215,7 +219,10 @@ export default function ForecastTable({
                           ) : (
                             <ul className="mt-2 space-y-1.5 text-xs text-slate-600">
                               {r.indexSamples.map((sample) => (
-                                <li key={sample.date} className="flex flex-wrap justify-between gap-2 rounded-lg bg-white px-2 py-1.5">
+                                <li
+                                  key={sample.date}
+                                  className="flex flex-wrap justify-between gap-2 rounded-lg bg-white px-2 py-1.5"
+                                >
                                   <span>
                                     {sample.festival} {sample.date}
                                     {sample.pooled ? (
@@ -255,11 +262,51 @@ export default function ForecastTable({
         </table>
       </div>
 
-      {rows.length === 0 && (
+      {results.length === 0 && (
         <p className="mt-3 rounded-lg bg-slate-50 p-3 text-center text-xs text-slate-500">
-          No products match “{query}”. Import sales data or clear the search.
+          No products match “{search}”. Clear the search to see every product.
         </p>
       )}
+
+      {pages > 1 ? (
+        <nav
+          aria-label="Forecast pages"
+          className="mt-3 flex flex-wrap items-center justify-between gap-2 text-xs"
+        >
+          <p className="text-slate-500">
+            Page {page} of {pages}
+          </p>
+          <div className="flex items-center gap-1">
+            {page > 1 ? (
+              <Link
+                href={href({ page: page - 1 })}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-600 hover:border-teal-600"
+              >
+                ← Previous
+              </Link>
+            ) : (
+              <span className="cursor-not-allowed rounded-lg border border-slate-100 px-3 py-1.5 text-slate-300">
+                ← Previous
+              </span>
+            )}
+            <span className="px-2 text-slate-400">
+              {page} / {pages}
+            </span>
+            {page < pages ? (
+              <Link
+                href={href({ page: page + 1 })}
+                className="rounded-lg border border-slate-200 bg-white px-3 py-1.5 font-medium text-slate-600 hover:border-teal-600"
+              >
+                Next →
+              </Link>
+            ) : (
+              <span className="cursor-not-allowed rounded-lg border border-slate-100 px-3 py-1.5 text-slate-300">
+                Next →
+              </span>
+            )}
+          </div>
+        </nav>
+      ) : null}
     </div>
   );
 }

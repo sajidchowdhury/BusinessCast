@@ -22,8 +22,8 @@ Built step by step with Claude Code following the build guide.
 | 8 | AI assistant | Not built (out of scope for prediction) |
 | 9 | Launch | Not started |
 
-229 tests pass, `tsc --noEmit` is clean, migrations 0001–0010 are present.
-Migrations 0006–0010 must be run by hand in the Supabase SQL editor.
+236 tests pass, `tsc --noEmit` is clean, migrations 0001–0011 are present.
+Migrations 0006–0011 must be run by hand in the Supabase SQL editor.
 
 
 ## Accuracy, measured
@@ -133,7 +133,9 @@ BusinessCast/
 The dashboard is an import hub and makes **one** query. It used to sum every
 sales and order row on each request (~30 round trips), which is why it was slow.
 Products pages 50 at a time and fetches sales rows only for the visible page.
-Forecast and Planner still load whole tables — that work is tracked in
+Forecast stores its results in a cache and reads 50 rows at a time, rebuilding
+only after an import or a settings change. Planner still loads whole tables —
+that is the last item in
 [docs/PERFORMANCE_UX_BACKLOG.md](docs/PERFORMANCE_UX_BACKLOG.md).
 
 ## Rules baked into this project

@@ -1,6 +1,6 @@
 # Performance & UX backlog
 
-Date: 2026-12-25 · Status: 4 of 5 done, 1 in progress
+Date: 2026-12-25 · Status: 5 of 5 done
 Owner-facing tracker for the "the app is slow and some things are missing" round
 of work. Each item has the diagnosis (with the evidence that produced it), the
 fix, the files it touches, and an effort estimate. Tick things off here rather
@@ -73,7 +73,16 @@ screen shows the usual "one more setup step" notice. The trigger recomputes one
 product per affected row (a sum over ~24 rows), so a full 12k-row import takes
 a few seconds longer — the trade for a Products screen that opens instantly.
 
-**Forecast and Planner — still planned.**
+**Forecast — done.** It computed a forecast for all 496 products on every
+request (~5-6s of maths on top of the 12k-row fetch). The results are now
+stored in `forecast_cache` per (owner, festival, product) and read 50 at a
+time. The cache is rebuilt only when the newest sales import or the
+settings/calendar key changes, so the page opens instantly after the first
+visit following an import. Requires **migration `0011_forecast_cache.sql`**;
+without it the page still works, it just recomputes every time and says so.
+
+**Planner — still planned.** It shares the same data-loading shape as Forecast
+and can reuse the cache once it renders from the same source.
 
 1. **Paginate the query, not the render.** Replace `fetchAllRows` with
    `.range(from, from + 49)` plus a `count: "exact", head: true` request, and
@@ -176,7 +185,8 @@ import already handles through the Closing Stock / Stock on Hand columns.
 | 5 | Current-stock card | **Done** | — |
 | 3 | Calendar create / delete | **Done** | — |
 | 2 | Products pagination + search | **Done** | — |
-| 2 | Forecast / Planner pagination + caching | Next | 1–2 sessions |
+| 2 | Forecast pagination + caching | **Done** | — |
+| 2 | Planner pagination (reuse the forecast cache) | Next | 1 session |
 | 4 | Purchase-order Excel import + template | Then | 1–2 sessions |
 | 3 | Make a new calendar kind forecastable | Backlog | 1 session |
 
