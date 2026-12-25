@@ -11,6 +11,7 @@ import {
   type FestivalKind,
 } from "@/lib/festivals";
 import {
+  buildPooledFestivalRatios,
   computeForecast,
   type ForecastResult,
   type SalesPoint,
@@ -287,6 +288,14 @@ export default async function ForecastPage({
     );
   }
   const pooledMonthRatios = buildPooledMonthRatios([...histories.values()]);
+  // Phase 5: pooled festival-kind uplift across all products (audit D-7), so
+  // products with fewer than 2 usable own festival windows still borrow real
+  // evidence instead of a neutral 1.0×.
+  const pooledFestivalRatios = buildPooledFestivalRatios(
+    [...histories.values()],
+    allFestivals,
+    settings.festivalWindowDays,
+  );
 
   const results: ForecastResult[] = products.map((product) => {
     const history = histories.get(product.id) ?? [];
@@ -339,6 +348,7 @@ export default async function ForecastPage({
       arrivingStock,
       costPrice: product.cp === null ? null : Number(product.cp),
       pooledMonthRatios,
+      pooledFestivalRatios,
     });
   });
 
@@ -463,14 +473,27 @@ export default async function ForecastPage({
             sales rows are never modified.
           </p>
           <p>
-            <strong>Festival index</strong> is the average uplift of past pre-festival
-            windows of the same festival, matched by date, clamped to 0.5-3. It is
-            learned from your data, not a fixed multiplier.
+            <strong>Season</strong> is a month-of-year index, shrunk toward 1 by
+            evidence, learned from clean months only — festival and stockout months
+            never inform it. When the history cannot support the separation (fewer
+            than 2 clean months per window month type and no pooled evidence), the
+            engine says so and falls back to the combined festival index.
           </p>
           <p>
-            <strong>Forecast</strong> = base × index × calendar months in the window ×
-            (1 + growth). <strong>Order</strong> = forecast + safety stock − current
-            stock − arriving stock.
+            <strong>Uplift</strong> is the festival effect measured within-season:
+            past pre-festival windows of the same festival compared against their own
+            season-expected demand, shrunk toward 1 and clamped to 0.5-3, so a
+            festival moving between seasons transfers only the festival effect.
+            Products with thin own evidence borrow the pooled uplift from all
+            products, marked <em>pooled</em>. A learned, damped trend is applied when
+            2+ years of clean history exist; otherwise your manual growth setting is
+            used.
+          </p>
+          <p>
+            <strong>P50</strong> = base × season × uplift × (1 + growth) over the
+            window. <strong>P90</strong> = P50 × (1 + spread), spread floored at
+            25% — the zero-stockout quantity. <strong>Order</strong> = P50 + safety
+            stock − current stock − arriving stock.
           </p>
           <p>
             <strong>Backtest</strong> replays past festival windows using only the data

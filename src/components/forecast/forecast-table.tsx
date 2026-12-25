@@ -94,13 +94,13 @@ export default function ForecastTable({
                 </button>
               </th>
               <th className="px-3 py-2.5 text-right">Base/mo</th>
-              <th className="px-3 py-2.5 text-right">Index</th>
+              <th className="px-3 py-2.5 text-right" title="Festival uplift, measured within-season when the season separates (v2), otherwise the combined v1 index">Uplift</th>
               <th className="px-3 py-2.5 text-right">
                 <button type="button" onClick={() => toggleSort("forecast")} className={thButton}>
-                  Forecast{arrow("forecast")}
+                  P50{arrow("forecast")}
                 </button>
               </th>
-              <th className="px-3 py-2.5 text-right">Range</th>
+              <th className="px-3 py-2.5 text-right" title="P90 — the zero-stockout quantity: P50 × (1 + spread), spread floored at 25%">P90</th>
               <th className="px-3 py-2.5 text-right">Safety</th>
               <th className="px-3 py-2.5 text-right">Stock</th>
               <th className="px-3 py-2.5 text-right">Arriving</th>
@@ -137,13 +137,22 @@ export default function ForecastTable({
                     {r.baseDemand > 0 ? r.baseDemand.toFixed(1) : "—"}
                   </td>
                   <td className="px-3 py-2.5 text-right tabular-nums">
-                    {r.baseDemand > 0 ? `${r.festivalIndex.toFixed(2)}×` : "—"}
+                    {r.baseDemand > 0 ? (
+                      <>
+                        {r.festivalIndex.toFixed(2)}×
+                        {r.upliftEvidence === "pooled" ? (
+                          <span className="ml-1 text-[10px] font-medium text-indigo-600">pooled</span>
+                        ) : null}
+                      </>
+                    ) : (
+                      "—"
+                    )}
                   </td>
                   <td className="px-3 py-2.5 text-right font-semibold tabular-nums text-teal-800">
                     {r.forecast.toLocaleString()}
                   </td>
                   <td className="px-3 py-2.5 text-right tabular-nums text-slate-500">
-                    {r.low.toLocaleString()}–{r.high.toLocaleString()}
+                    {r.high.toLocaleString()}
                   </td>
                   <td className="px-3 py-2.5 text-right tabular-nums">
                     {Math.round(r.safetyStock).toLocaleString()}
@@ -199,6 +208,11 @@ export default function ForecastTable({
                                 <li key={sample.date} className="flex flex-wrap justify-between gap-2 rounded-lg bg-white px-2 py-1.5">
                                   <span>
                                     {sample.festival} {sample.date}
+                                    {sample.pooled ? (
+                                      <span className="ml-1 rounded bg-indigo-50 px-1 py-0.5 text-[10px] font-semibold text-indigo-700">
+                                        pooled
+                                      </span>
+                                    ) : null}
                                     {sample.censoredMonths > 0 ? (
                                       <span className="ml-1 text-amber-700">
                                         · {sample.censoredMonths} censored
