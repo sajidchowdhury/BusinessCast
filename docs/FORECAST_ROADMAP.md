@@ -21,7 +21,7 @@ a phase before its dependencies are done.
 
 | Phase | Deliverable | Depends on | Status |
 |---|---|---|---|
-| 1 | Stock & sales data foundation (opening / closing / received per month + current stock) | — | NOT STARTED |
+| 1 | Stock & sales data foundation (opening / closing / received per month + current stock) | — | CODE COMPLETE — run migration 0006 in Supabase; owner stock workbook still to import |
 | 2 | Purchase history & in-transit shipments (China orders) | — | NOT STARTED |
 | 3 | Bangladesh + China festival calendar with real dates and durations | — | NOT STARTED |
 | 4 | Stockout detection & demand imputation | 1 | NOT STARTED |
@@ -212,7 +212,7 @@ calendar and lead times early.
 keep in your workbook, plus today's stock.
 
 Tasks:
-- [ ] Migration `0006_stock_movements.sql`: add to `sales_rows`
+- [x] Migration `0006_stock_movements.sql`: add to `sales_rows`
       `opening_stock integer`, `stock_received integer`,
       `closing_stock integer`, `other_adjustments integer default 0`,
       `data_quality text default 'ok'` ('ok' | 'reconciles' | 'discrepancy' |
@@ -220,37 +220,44 @@ Tasks:
       (owner_id, product_id, qty, as_of_date, note) with owner-only RLS +
       grants (pattern of 0003/0005). No column is dropped; `stock_on_hand`
       stays for backward compatibility.
-- [ ] Extend the import template (script: `/home/z/my-project/scripts/
+- [x] Extend the import template (script: `/home/z/my-project/scripts/
       build_import_template.py`) — "Sales & Stock" sheet gains Opening,
       Received, Closing, Adjustments columns; new "Current Stock" sheet.
       Regenerate `public/templates/BusinessCast_Import_Template.xlsx`.
-- [ ] `src/lib/import/template-parser.ts → parseSales()`: read the new columns
+- [x] `src/lib/import/template-parser.ts → parseSales()`: read the new columns
       (blank = null, 0 = zero); reconciliation check per row
       (closing ≈ opening + received − sales + adjustments, tolerance for rounding)
       → `data_quality` per row; discrepancy list rendered in the import preview
       (never blocks, never auto-corrects).
-- [ ] Month continuity validator before insert (audit D-2): build the month
+- [x] Month continuity validator before insert (audit D-2): build the month
       range between min and max imported month; missing months stored with
       `qty = 0, data_quality = 'missing'` for the template path (where the
       README says use 0); for legacy files show "N months missing between X
       and Y" as a warning the user must acknowledge.
-- [ ] "Current Stock" quick-entry: editable table on the Planner screen
+- [x] "Current Stock" quick-entry: editable table on the Planner screen
       (Phase 7 hosts it; temporary home on Settings until then) + bulk sheet
       import; saves with today's date as `as_of_date`.
-- [ ] Engine input gains `opening/closing/received` passthrough (no behaviour
+- [x] Engine input gains `opening/closing/received` passthrough (no behaviour
       change yet) and reads current stock from `stock_snapshots` when present,
       falling back to the old `order_rows kind='actual'` snapshot (audit
       problem 8 stays safe until Phase 2 removes the ambiguity).
-- [ ] Tests: reconciliation arithmetic (clean / bad / blank rows), continuity
-      validator, snapshot round-trip; all 57 existing tests keep passing.
+- [x] Tests: reconciliation arithmetic (clean / bad / blank rows), continuity
+      validator, snapshot round-trip; all existing tests keep passing.
+      (76 tests green, typecheck and production build clean; `isCensored`
+      additionally treats `data_quality = 'missing'` as censored so filled
+      months can never drag the base demand down.)
 
 **Files:** migration 0006; `template-parser.ts`; `src/lib/import/core.ts`;
-`src/components/dashboard/import-save.ts`; template builder script;
-`src/lib/forecast/engine.ts` (types only); Settings page.
+new `src/lib/import/continuity.ts`; `src/components/dashboard/import-save.ts`;
+`import-wizard.tsx`; template builder script; `src/lib/forecast/engine.ts`
+(types only); forecast page (snapshot preference + migration hints); Settings
+page + new `current-stock.tsx`; `docs/SUPABASE_SETUP.md`.
 **Depends on:** —
 **Done when:** a real month of your workbook (opening / closing / received per
 item) imports with `data_quality` set correctly, one deliberately broken row
 shows up in the preview with its reason, and today's stock is saved and visible.
+→ **This needs your data: run migration 0006 in Supabase, then import one
+month with the new template.**
 
 ### Phase 2 — Purchase history & in-transit shipments (input 5)
 

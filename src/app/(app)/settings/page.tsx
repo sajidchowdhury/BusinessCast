@@ -1,6 +1,7 @@
 import { createClient } from "@/lib/supabase/server";
 import { settingsFromRow } from "@/lib/settings";
 import SettingsForm from "./settings-form";
+import CurrentStockCard from "./current-stock";
 
 export const dynamic = "force-dynamic";
 
@@ -48,6 +49,8 @@ export default async function SettingsPage() {
       </header>
 
       <SettingsForm initial={settings} />
+
+      <CurrentStockCard />
     </div>
   );
 }

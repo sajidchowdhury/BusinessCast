@@ -286,7 +286,9 @@ export async function saveSalesImport(input: SalesSaveInput): Promise<SaveResult
       onProgress({ products: created });
     }
 
-    // 3. One row per product per month.
+    // 3. One row per product per month. Stock columns (migration 0006) are
+    //    stored exactly as the file provided them — a discrepancy row is
+    //    flagged, never corrected.
     const rows: Record<string, unknown>[] = [];
     for (const [i, p] of kept.entries()) {
       for (const key of Object.keys(p.months) as MonthKey[]) {
@@ -297,6 +299,11 @@ export async function saveSalesImport(input: SalesSaveInput): Promise<SaveResult
           qty: p.months[key] ?? 0,
           stock_on_hand: p.stockOnHand?.[key] ?? null,
           stockout: p.stockouts?.[key] ?? false,
+          opening_stock: p.openingStock?.[key] ?? null,
+          stock_received: p.stockReceived?.[key] ?? null,
+          closing_stock: p.closingStock?.[key] ?? p.stockOnHand?.[key] ?? null,
+          other_adjustments: p.adjustments?.[key] ?? 0,
+          data_quality: p.dataQuality?.[key] ?? "ok",
           import_id: importId,
         });
       }
@@ -347,6 +354,47 @@ export async function saveSalesImport(input: SalesSaveInput): Promise<SaveResult
     await rollbackImport(supabase, importId, "sales");
     throw err;
   }
+}
+
+export interface CurrentStockRow {
+  productId: string;
+  qty: number;
+  note: string | null;
+}
+
+export interface SaveCurrentStockInput {
+  supabase: Supabase;
+  ownerId: string;
+  rows: CurrentStockRow[];
+  asOfDate: string; // YYYY-MM-DD
+}
+
+export interface CurrentStockResult {
+  saved: number;
+}
+
+/**
+ * Upsert "opening stock now" snapshots. One row per product (unique on
+ * owner_id + product_id): the latest count replaces the previous one, so a
+ * re-count can never double the stock.
+ */
+export async function saveCurrentStock(input: SaveCurrentStockInput): Promise<CurrentStockResult> {
+  const { supabase, ownerId, rows, asOfDate } = input;
+  if (rows.length === 0) return { saved: 0 };
+  const payload = rows.map((r) => ({
+    owner_id: ownerId,
+    product_id: r.productId,
+    qty: r.qty,
+    as_of_date: asOfDate,
+    note: r.note,
+  }));
+  for (const group of chunks(payload, CHUNK)) {
+    const { error } = await supabase
+      .from("stock_snapshots")
+      .upsert(group, { onConflict: "owner_id,product_id" });
+    if (error) throw new Error(error.message);
+  }
+  return { saved: rows.length };
 }
 
 export interface OrdersSaveInput {

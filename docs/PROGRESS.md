@@ -1,5 +1,20 @@
 # PROGRESS
 
+- Phase 1 (festival roadmap) code complete: migration 0006 adds
+  opening_stock / stock_received / closing_stock / other_adjustments /
+  data_quality to sales_rows, unit to products, and the stock_snapshots
+  table ("opening stock now", owner-only RLS). New pure module
+  src/lib/import/continuity.ts: per-row reconciliation
+  (closing = opening + received - sold + adjustments, flagged never
+  corrected) and the month-continuity validator (template path fills
+  skipped months inside a product's span as qty 0 'missing'; legacy files
+  must acknowledge gaps). Template v2: Sales sheet gains Opening /
+  Received / Closing / Adjustments; new Current Stock sheet; Settings has
+  a Current Stock card (editable table + fill-from-sheet). Forecast reads
+  stock_snapshots with fallback to the old order-file actual snapshot;
+  isCensored treats 'missing' months as censored. 76 tests green
+  (19 new), typecheck + build clean. Owner to do: run 0006 in Supabase,
+  import one month with the new template.
 - Step 2 (Excel import): done. Dashboard wizard for both files: column mapping,
   preview with per-row reasons, file-total sanity check (sales 1,359,613),
   duplicate keep/skip, animated save progress, history with undo.

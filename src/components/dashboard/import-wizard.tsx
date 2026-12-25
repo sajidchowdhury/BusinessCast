@@ -5,11 +5,15 @@ import { useRouter } from "next/navigation";
 import { createClient } from "@/lib/supabase/client";
 import AnimatedNumber from "./animated-number";
 import {
+  type CurrentStockRow,
   type SheetParse,
   columnLetter,
   combineOrders,
+  fetchAllProducts,
+  matchExistingProduct,
   parseOrdersWorkbook,
   readWorkbook,
+  saveCurrentStock,
   saveOrdersImport,
   saveSalesImport,
   sha256Hex,
@@ -21,6 +25,11 @@ import {
   type ParsedSales,
   sumMonths,
 } from "@/lib/import/core";
+import type { ParsedCurrentStock } from "@/lib/import/template-parser";
+import {
+  fillMissingMonths,
+  missingMonths,
+} from "@/lib/import/continuity";
 import {
   sumOrderKinds,
   sumOrdersTotal,
@@ -61,10 +70,18 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
   const [skipped, setSkipped] = useState<Set<number>>(new Set());
   const [isTemplate, setIsTemplate] = useState(false);
   const [stockoutMonths, setStockoutMonths] = useState(0);
+  const [reconciliation, setReconciliation] = useState<{
+    checked: number;
+    reconciles: number;
+    discrepancy: number;
+  }>({ checked: 0, reconciles: 0, discrepancy: 0 });
+  const [filledRows, setFilledRows] = useState(0);
+  const [fileGapMonths, setFileGapMonths] = useState<string[]>([]);
+  const [currentStockParsed, setCurrentStockParsed] = useState<ParsedCurrentStock | null>(null);
   const [progress, setProgress] = useState<Progress>({
     rows: 0, totalRows: 0, units: 0, totalUnits: 0, products: 0, totalProducts: 0,
   });
-  const [result, setResult] = useState<{ units: number; rows: number; created: number } | null>(null);
+  const [result, setResult] = useState<{ units: number; rows: number; created: number; note?: string | null } | null>(null);
   const fileInput = useRef<HTMLInputElement>(null);
   // Guard against a double-click starting two saves before React re-renders.
   const savingRef = useRef(false);
@@ -83,6 +100,10 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
     setSkipped(new Set());
     setIsTemplate(false);
     setStockoutMonths(0);
+    setReconciliation({ checked: 0, reconciles: 0, discrepancy: 0 });
+    setFilledRows(0);
+    setFileGapMonths([]);
+    setCurrentStockParsed(null);
     setResult(null);
     setProgress({ rows: 0, totalRows: 0, units: 0, totalUnits: 0, products: 0, totalProducts: 0 });
   }, []);
@@ -109,9 +130,18 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
         const parsed = parseTemplateWorkbook(wb);
         setIsTemplate(true);
         setStockoutMonths(parsed.stockoutMonths);
+        setReconciliation(parsed.reconciliation);
+        setCurrentStockParsed(parsed.currentStock);
+        setFilledRows(0);
+        setFileGapMonths([]);
         if (isSales) {
           if (!parsed.sales) throw new Error("This template has no readable Sales rows.");
-          setSheetParses([{ name: "Sales", sales: parsed.sales }]);
+          // Continuity: a skipped month inside a product's own span is filled
+          // with qty 0 flagged 'missing' — unobserved demand, never low demand.
+          const filled = fillMissingMonths(parsed.sales.products);
+          setFilledRows(filled.rowsAdded);
+          setFileGapMonths(filled.fileGaps);
+          setSheetParses([{ name: "Sales", sales: { ...parsed.sales, products: filled.products } }]);
           setSelectedSheets(new Set(["Sales"]));
         } else {
           if (!parsed.orders) throw new Error("This template has no readable Orders rows.");
@@ -123,6 +153,8 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
       }
       setIsTemplate(false);
       setStockoutMonths(0);
+      setReconciliation({ checked: 0, reconciles: 0, discrepancy: 0 });
+      setCurrentStockParsed(null);
 
       if (isSales) {
         const sheet = wb.SheetNames[0];
@@ -186,6 +218,16 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
     () => (salesParsed ? salesParsed.products.filter((_, i) => !skipped.has(i)) : []),
     [salesParsed, skipped],
   );
+  // Legacy (non-template) files: months the file skips entirely. A gap is
+  // shown and must be acknowledged before saving — never filled silently.
+  const legacyGaps = useMemo(() => {
+    if (!isSales || isTemplate || !salesParsed) return [];
+    const months = new Set<string>();
+    for (const p of salesParsed.products) {
+      for (const k of Object.keys(p.months)) months.add(k);
+    }
+    return missingMonths([...months]);
+  }, [isSales, isTemplate, salesParsed]);
   const keptOrders = useMemo(
     () => (ordersCombined ? ordersCombined.products.filter((_, i) => !skipped.has(i)) : []),
     [ordersCombined, skipped],
@@ -250,9 +292,19 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
       const { data: { user } } = await supabase.auth.getUser();
       if (!user) throw new Error("Your session expired — sign in and try again.");
 
+      // Legacy file with month gaps: the user must acknowledge that a missing
+      // month is not a zero-sales month before anything is stored.
+      if (isSales && !isTemplate && legacyGaps.length > 0) {
+        const ok = window.confirm(
+          `This file skips ${legacyGaps.length} month${legacyGaps.length === 1 ? "" : "s"}: ${legacyGaps.join(", ")}.\n\nA missing month is not a zero-sales month. The app will not invent rows for it, but forecasts will treat those months as unobserved. Continue?`,
+        );
+        if (!ok) return;
+      }
+
       const onProgress = (p: Partial<Progress>) =>
         setProgress((prev) => ({ ...prev, ...p }));
 
+      let stockNote: string | null = null;
       const res = isSales && salesParsed
         ? await saveSalesImport({
             supabase,
@@ -276,15 +328,49 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
             })
           : null;
       if (!res) throw new Error("Nothing to save.");
-      setResult({ units: res.totalUnits, rows: res.rows, created: res.productsCreated });
+
+      // Template with a Current Stock sheet: save "opening stock now"
+      // snapshots for the products that were actually kept.
+      if (isSales && isTemplate && currentStockParsed && currentStockParsed.products.length > 0) {
+        const keptCodes = new Set(
+          keptSales.map((p) => p.code).filter((c): c is string => Boolean(c)),
+        );
+        const wanted = currentStockParsed.products.filter((r) => keptCodes.has(r.code));
+        if (wanted.length > 0) {
+          const existing = await fetchAllProducts(supabase);
+          const rows: CurrentStockRow[] = [];
+          const unmatched: string[] = [];
+          for (const r of wanted) {
+            const match = matchExistingProduct({ name: r.name, picNo: null, code: r.code }, existing);
+            if (match) rows.push({ productId: match.id, qty: r.qty, note: r.note });
+            else unmatched.push(r.code);
+          }
+          if (rows.length > 0) {
+            const saved = await saveCurrentStock({
+              supabase,
+              ownerId: user.id,
+              rows,
+              asOfDate: new Date().toISOString().slice(0, 10),
+            });
+            stockNote = `Current stock saved for ${saved.saved} product${saved.saved === 1 ? "" : "s"}`;
+            if (unmatched.length > 0) {
+              stockNote += `; ${unmatched.length} row${unmatched.length === 1 ? "" : "s"} skipped (product not in this import)`;
+            }
+          }
+        }
+      }
+
+      setResult({ units: res.totalUnits, rows: res.rows, created: res.productsCreated, note: stockNote });
       setPhase("done");
       router.refresh();
     } catch (err) {
       const message = err instanceof Error ? err.message : "Saving failed.";
       setError(
-        /stock_on_hand|stockout|42703/i.test(message)
-          ? `${message} — run supabase/migrations/0004_stockouts.sql in the Supabase SQL Editor.`
-          : message,
+        /opening_stock|closing_stock|other_adjustments|data_quality|stock_snapshots/i.test(message)
+          ? `${message} — run supabase/migrations/0006_stock_movements.sql in the Supabase SQL Editor.`
+          : /stock_on_hand|stockout|42703/i.test(message)
+            ? `${message} — run supabase/migrations/0004_stockouts.sql in the Supabase SQL Editor.`
+            : message,
       );
       setPhase("error");
     } finally {
@@ -485,6 +571,41 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
                 <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
                   {stockoutMonths} product-month{stockoutMonths === 1 ? "" : "s"} marked out of
                   stock. The forecast will treat these as censored demand, not low demand.
+                </p>
+              )}
+              {isTemplate && reconciliation.checked > 0 && (
+                <div
+                  className={`rounded-lg p-3 text-xs ${
+                    reconciliation.discrepancy > 0
+                      ? "bg-amber-50 text-amber-800"
+                      : "bg-teal-50 text-teal-800"
+                  }`}
+                >
+                  Stock check — {reconciliation.reconciles} of {reconciliation.checked} rows
+                  balance (closing = opening + received − units sold + adjustments).
+                  {reconciliation.discrepancy > 0
+                    ? ` ${reconciliation.discrepancy} row${reconciliation.discrepancy === 1 ? "" : "s"} do NOT balance — they are saved as-is with a discrepancy flag, nothing is changed.`
+                    : " Every row balances."}
+                </div>
+              )}
+              {isTemplate && filledRows > 0 && (
+                <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+                  {filledRows} month row{filledRows === 1 ? "" : "s"} were skipped inside a
+                  product&apos;s own history. They were added as qty 0 flagged
+                  &quot;missing&quot; — the forecast treats them as unobserved, not as zero
+                  demand.
+                </p>
+              )}
+              {isTemplate && fileGapMonths.length > 0 && (
+                <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+                  No product has any row for: {fileGapMonths.join(", ")}.
+                </p>
+              )}
+              {!isTemplate && legacyGaps.length > 0 && (
+                <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
+                  This file skips {legacyGaps.length} month{legacyGaps.length === 1 ? "" : "s"}
+                  (" {legacyGaps.join(", ")} "). Saving asks you to confirm — a missing month
+                  is never treated as zero sales.
                 </p>
               )}
               {fileWarnings.length > 0 && (
@@ -722,6 +843,11 @@ export default function ImportWizard({ kind, open, onClose }: Props) {
                 {" "}units across {result.rows.toLocaleString()} rows
                 {result.created > 0 ? ` · ${result.created} new products` : ""}
               </p>
+              {result.note && (
+                <p className="mx-auto mt-2 max-w-sm rounded-lg bg-teal-50 p-2 text-xs text-teal-800">
+                  {result.note}
+                </p>
+              )}
               <button
                 type="button"
                 onClick={onClose}

@@ -29,6 +29,10 @@ interface SalesRow {
   qty: number | string;
   stockout: boolean | null;
   stock_on_hand: number | string | null;
+  opening_stock: number | string | null;
+  stock_received: number | string | null;
+  closing_stock: number | string | null;
+  data_quality: string | null;
 }
 
 interface OrderRow {
@@ -113,7 +117,7 @@ export default async function ForecastPage({
       fetchAllRows<SalesRow>(
         supabase,
         "sales_rows",
-        "product_id,month,qty,stockout,stock_on_hand",
+        "product_id,month,qty,stockout,stock_on_hand,opening_stock,stock_received,closing_stock,data_quality",
       ),
       fetchAllRows<OrderRow>(
         supabase,
@@ -125,13 +129,32 @@ export default async function ForecastPage({
     const message = err instanceof Error ? err.message : "Could not load your data.";
     return (
       <SetupNotice title="Import data is not ready">
-        {/stock_on_hand|stockout|42703/i.test(message)
-          ? "The stockout columns are missing. Run supabase/migrations/0004_stockouts.sql in the Supabase SQL Editor, then refresh this page."
-          : /relation .* does not exist|42P01/i.test(message)
-            ? "The import tables are not in your database yet. Run migrations 0002-0004 in the Supabase SQL Editor, then refresh this page."
-            : message}
+        {/opening_stock|closing_stock|other_adjustments|data_quality/i.test(message)
+          ? "The stock-movement columns are missing. Run supabase/migrations/0006_stock_movements.sql in the Supabase SQL Editor, then refresh this page."
+          : /stock_on_hand|stockout|42703/i.test(message)
+            ? "The stockout columns are missing. Run supabase/migrations/0004_stockouts.sql in the Supabase SQL Editor, then refresh this page."
+            : /relation .* does not exist|42P01/i.test(message)
+              ? "The import tables are not in your database yet. Run migrations 0002-0004 in the Supabase SQL Editor, then refresh this page."
+              : message}
       </SetupNotice>
     );
+  }
+
+  // "Opening stock now": the latest stock snapshot per product (migration
+  // 0006). When the table is not migrated yet, fall back to the old order-file
+  // 'actual' snapshot below — the page never blocks on the new table.
+  const snapshotQty = new Map<string, number>();
+  try {
+    const snapshotRows = await fetchAllRows<{ product_id: string; qty: number | string }>(
+      supabase,
+      "stock_snapshots",
+      "product_id,qty",
+    );
+    for (const row of snapshotRows) {
+      snapshotQty.set(row.product_id, Number(row.qty) || 0);
+    }
+  } catch {
+    // 0006 not applied yet — the order_rows fallback still works.
   }
 
   if (!target) {
@@ -171,6 +194,19 @@ export default async function ForecastPage({
           row.stock_on_hand === null || row.stock_on_hand === undefined
             ? null
             : Number(row.stock_on_hand),
+        openingStock:
+          row.opening_stock === null || row.opening_stock === undefined
+            ? null
+            : Number(row.opening_stock),
+        stockReceived:
+          row.stock_received === null || row.stock_received === undefined
+            ? null
+            : Number(row.stock_received),
+        closingStock:
+          row.closing_stock === null || row.closing_stock === undefined
+            ? null
+            : Number(row.closing_stock),
+        dataQuality: (row.data_quality as SalesPoint["dataQuality"]) ?? null,
       }))
       .sort((a, b) => a.month.localeCompare(b.month));
 
@@ -179,7 +215,15 @@ export default async function ForecastPage({
       .filter((o) => o.kind === "actual")
       .sort((a, b) => String(a.month).localeCompare(String(b.month)));
     const latestActual = actualRows[actualRows.length - 1];
-    const currentStock = latestActual ? Number(latestActual.qty) || 0 : 0;
+    // Prefer the dated stock snapshot ("opening stock now"); fall back to the
+    // old order-file 'actual' snapshot, then zero.
+    const snapshot = snapshotQty.get(product.id);
+    const currentStock =
+      snapshot !== undefined
+        ? snapshot
+        : latestActual
+          ? Number(latestActual.qty) || 0
+          : 0;
 
     const arrivingStock = orders
       .filter((o) => {

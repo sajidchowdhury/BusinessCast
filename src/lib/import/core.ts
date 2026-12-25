@@ -16,6 +16,9 @@ export interface InvalidRow {
 export type Cell = string | number | boolean | null | undefined;
 export type AOA = Cell[][];
 
+/** Data quality of one stored product-month row (migration 0006). */
+export type DataQuality = "ok" | "reconciles" | "discrepancy" | "missing";
+
 export interface ParsedSalesProduct {
   sheetRow: number; // 1-based row number in the sheet, for error messages
   name: string;
@@ -26,6 +29,13 @@ export interface ParsedSalesProduct {
   /** Optional stock snapshot and stockout flag from the clean template. */
   stockOnHand?: Partial<Record<MonthKey, number>>;
   stockouts?: Partial<Record<MonthKey, boolean>>;
+  /** Monthly stock movements (migration 0006). Blank = not provided. */
+  openingStock?: Partial<Record<MonthKey, number>>;
+  stockReceived?: Partial<Record<MonthKey, number>>;
+  closingStock?: Partial<Record<MonthKey, number>>;
+  adjustments?: Partial<Record<MonthKey, number>>;
+  /** Per-row reconciliation result; 'missing' is set by the continuity fill. */
+  dataQuality?: Partial<Record<MonthKey, DataQuality>>;
 }
 
 export interface ParsedSales {

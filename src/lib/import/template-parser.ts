@@ -8,6 +8,7 @@
  * ParsedSales / ParsedOrders structures to the preview and save step.
  */
 import * as XLSX from "xlsx";
+import { checkReconciliation } from "./continuity";
 import {
   type AOA,
   type Cell,
@@ -28,7 +29,24 @@ import {
 export interface TemplateParse {
   sales: ParsedSales | null;
   orders: ParsedOrders | null;
+  /** Rows from the optional "Current Stock" sheet ("opening stock now"). */
+  currentStock: ParsedCurrentStock | null;
   stockoutMonths: number;
+  /** Reconciliation of the stock columns (migration 0006 rule). */
+  reconciliation: { checked: number; reconciles: number; discrepancy: number };
+  warnings: string[];
+}
+
+export interface ParsedCurrentStockRow {
+  code: string;
+  name: string;
+  qty: number;
+  note: string | null;
+}
+
+export interface ParsedCurrentStock {
+  products: ParsedCurrentStockRow[];
+  invalid: InvalidRow[];
   warnings: string[];
 }
 
@@ -183,7 +201,11 @@ function parseSales(
   const nameCol = colAny(h, ["Product Name", "Product"]);
   const monthCol = colOf(h, "Month");
   const unitsCol = colAny(h, ["Units Sold", "Sales", "Quantity Sold"]);
-  const stockCol = colAny(h, ["Stock on Hand (end of month)", "Stock on Hand", "Closing Stock", "Stock"]);
+  const stockCol = colAny(h, ["Stock on Hand (end of month)", "Stock on Hand", "Stock"]);
+  const openingCol = colAny(h, ["Opening Stock", "Opening"]);
+  const receivedCol = colAny(h, ["Received (this month)", "Stock Received", "Received"]);
+  const closingCol = colAny(h, ["Closing Stock", "Closing"]);
+  const adjustCol = colAny(h, ["Adjustments", "Other Adjustments"]);
   const outCol = colAny(h, ["Out of Stock?", "Out of Stock", "Stockout?"]);
   const noteCol = colAny(h, ["Notes", "Note"]);
 
@@ -191,6 +213,7 @@ function parseSales(
   const byCode = new Map<string, ParsedSalesProduct>();
   const monthSet = new Map<MonthKey, string>();
   const missingProductWarned = new Set<string>();
+  const reconcile = { checked: 0, reconciles: 0, discrepancy: 0 };
   let structuralSkipped = 1; // the header row
   let grandTotal = 0;
 
@@ -230,6 +253,27 @@ function parseSales(
       continue;
     }
 
+    const opening = openingCol >= 0 ? parseQty(row[openingCol], "Opening Stock") : null;
+    if (typeof opening === "string") {
+      invalid.push({ location: `Sales row ${r + 1} (${code})`, reason: opening });
+      continue;
+    }
+    const received = receivedCol >= 0 ? parseQty(row[receivedCol], "Received") : null;
+    if (typeof received === "string") {
+      invalid.push({ location: `Sales row ${r + 1} (${code})`, reason: received });
+      continue;
+    }
+    const closing = closingCol >= 0 ? parseQty(row[closingCol], "Closing Stock") : null;
+    if (typeof closing === "string") {
+      invalid.push({ location: `Sales row ${r + 1} (${code})`, reason: closing });
+      continue;
+    }
+    const adjustments = adjustCol >= 0 ? parseQty(row[adjustCol], "Adjustments") : null;
+    if (typeof adjustments === "string") {
+      invalid.push({ location: `Sales row ${r + 1} (${code})`, reason: adjustments });
+      continue;
+    }
+
     const out = outCol >= 0 ? parseYesNo(row[outCol]) : null;
     if (typeof out === "string") {
       invalid.push({ location: `Sales row ${r + 1} (${code})`, reason: out });
@@ -252,6 +296,11 @@ function parseSales(
         months: {},
         totalFromColumn: null,
         stockOnHand: {},
+        closingStock: {},
+        openingStock: {},
+        stockReceived: {},
+        adjustments: {},
+        dataQuality: {},
         stockouts: {},
       };
       byCode.set(code, product);
@@ -273,8 +322,32 @@ function parseSales(
     }
 
     product.months[month] = qtyValue;
-    if (typeof stock === "number") product.stockOnHand![month] = stock;
+    // Month-end stock: the new template's Closing Stock or the legacy Stock
+    // on Hand — they mean the same thing, so both maps get the value.
+    const monthEndStock = closing ?? stock;
+    if (monthEndStock !== null) {
+      product.stockOnHand![month] = monthEndStock;
+      product.closingStock![month] = monthEndStock;
+    }
+    if (opening !== null) product.openingStock![month] = opening;
+    if (received !== null) product.stockReceived![month] = received;
+    if (adjustments !== null) product.adjustments![month] = adjustments;
     if (out === true) product.stockouts![month] = true;
+
+    const quality = checkReconciliation({
+      qty: qtyValue,
+      opening,
+      received,
+      closing: monthEndStock,
+      adjustments,
+    });
+    product.dataQuality![month] = quality;
+    if (quality !== "ok") {
+      reconcile.checked += 1;
+      if (quality === "reconciles") reconcile.reconciles += 1;
+      else reconcile.discrepancy += 1;
+    }
+
     monthSet.set(month, monthText || month);
     grandTotal += qtyValue;
   }
@@ -487,21 +560,100 @@ function applyStockouts(wb: XLSX.WorkBook, sales: ParsedSales, warnings: string[
   }
 }
 
+/**
+ * Parse a "Current Stock" sheet — one row per product with the quantity in
+ * stock right now ("opening stock now"). Also used standalone by the
+ * Settings bulk importer on the first sheet of any workbook.
+ */
+export function parseCurrentStockSheet(rows: AOA, warnings: string[]): ParsedCurrentStock | null {
+  const header = findHeader(rows, ["Product Code"]);
+  if (!header) {
+    warnings.push("Current Stock sheet: no header row with Product Code; current stock was not read.");
+    return null;
+  }
+
+  const h = header.row;
+  const codeCol = colOf(h, "Product Code");
+  const nameCol = colAny(h, ["Product Name", "Product"]);
+  const qtyCol = colAny(h, ["Qty in Stock Now", "Quantity in Stock", "Quantity", "Qty", "Stock Now", "Stock"]);
+  const noteCol = colAny(h, ["Notes", "Note"]);
+
+  const invalid: InvalidRow[] = [];
+  const products: ParsedCurrentStockRow[] = [];
+  const seen = new Set<string>();
+
+  if (qtyCol < 0) {
+    warnings.push("Current Stock sheet: no quantity column (Qty in Stock Now); current stock was not read.");
+    return null;
+  }
+
+  for (let r = header.index + 1; r < rows.length; r++) {
+    const row = rows[r] ?? [];
+    if (isBlankRow(row)) continue;
+    const code = cellText(row[codeCol]);
+    if (!code) {
+      invalid.push({ location: `Current Stock row ${r + 1}`, reason: "Product Code is required." });
+      continue;
+    }
+    const qty = parseQty(row[qtyCol], "Qty in Stock Now");
+    if (qty === null) {
+      invalid.push({ location: `Current Stock row ${r + 1} (${code})`, reason: "Qty in Stock Now is required." });
+      continue;
+    }
+    if (typeof qty === "string") {
+      invalid.push({ location: `Current Stock row ${r + 1} (${code})`, reason: qty });
+      continue;
+    }
+    if (seen.has(code)) {
+      warnings.push(`Current Stock row ${r + 1}: duplicate Product Code "${code}"; the first row is used.`);
+      continue;
+    }
+    seen.add(code);
+    products.push({
+      code,
+      name: (nameCol >= 0 ? cellText(row[nameCol]) : "") || code,
+      qty,
+      note: noteCol >= 0 ? cellText(row[noteCol]) || null : null,
+    });
+  }
+
+  return { products, invalid, warnings };
+}
+
 export function parseTemplateWorkbook(wb: XLSX.WorkBook): TemplateParse {
   const warnings: string[] = [];
   const products = parseProducts(wb, warnings);
   const sales = parseSales(wb, products, warnings);
   const orders = parseOrders(wb, products, warnings);
 
+  const currentRows = sheetRows(wb, "Current Stock");
+  const currentStock = currentRows
+    ? parseCurrentStockSheet(currentRows, warnings)
+    : null;
+
   let stockoutMonths = 0;
+  const reconciliation = { checked: 0, reconciles: 0, discrepancy: 0 };
   if (sales) {
     applyStockouts(wb, sales, warnings);
     for (const product of sales.products) {
       for (const key of Object.keys(product.stockouts ?? {})) {
         if (product.stockouts?.[key]) stockoutMonths += 1;
       }
+      for (const quality of Object.values(product.dataQuality ?? {})) {
+        if (quality === "reconciles" || quality === "discrepancy") {
+          reconciliation.checked += 1;
+          if (quality === "reconciles") reconciliation.reconciles += 1;
+          else reconciliation.discrepancy += 1;
+        }
+      }
     }
   }
 
-  return { sales, orders, stockoutMonths, warnings };
+  if (reconciliation.discrepancy > 0) {
+    warnings.push(
+      `Stock check: ${reconciliation.discrepancy} of ${reconciliation.checked} rows with stock data do not balance (expected closing = opening + received - units sold + adjustments). They are saved as-is with a discrepancy flag — nothing is changed.`,
+    );
+  }
+
+  return { sales, orders, currentStock, stockoutMonths, reconciliation, warnings };
 }

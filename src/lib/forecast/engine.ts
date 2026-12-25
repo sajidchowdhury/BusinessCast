@@ -25,6 +25,11 @@ export interface SalesPoint {
   qty: number;
   stockout: boolean;
   stockOnHand: number | null;
+  /** Stock movements and data quality (migration 0006); Phase 4 will use them. */
+  openingStock?: number | null;
+  stockReceived?: number | null;
+  closingStock?: number | null;
+  dataQuality?: "ok" | "reconciles" | "discrepancy" | "missing" | null;
 }
 
 export interface ForecastSettings {
@@ -92,7 +97,10 @@ export function monthKey(value: string): string {
 }
 
 export function isCensored(point: SalesPoint): boolean {
-  return point.stockout || point.stockOnHand === 0;
+  // A month the continuity validator filled in (data_quality = 'missing') is
+  // censored exactly like a stockout: demand was not observed, so it must
+  // never be read as low demand.
+  return point.stockout || point.stockOnHand === 0 || point.dataQuality === "missing";
 }
 
 function clamp(value: number, min: number, max: number): number {

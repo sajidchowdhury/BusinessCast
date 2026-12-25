@@ -186,8 +186,8 @@ describe.skipIf(!fs.existsSync(templatePath))("generated template file", () => {
     XLSX.utils.sheet_add_aoa(
       wb.Sheets["Sales"],
       [
-        ["P001", "Signal Light", "2026-03", 120, 30, "No"],
-        ["P001", "Signal Light", "2026-04", 0, 0, "Yes"],
+        ["P001", "Signal Light", "2026-03", 120, 100, 50, 30, 0, "No"],
+        ["P001", "Signal Light", "2026-04", 30, 30, 0, 0, 0, "Yes"],
       ],
       { origin: "A2" },
     );
@@ -196,13 +196,28 @@ describe.skipIf(!fs.existsSync(templatePath))("generated template file", () => {
       [["P001", "Signal Light", "2026-03", "Electrical", 150, 300, 100, 20, 250, "Senlo"]],
       { origin: "A2" },
     );
+    XLSX.utils.sheet_add_aoa(
+      wb.Sheets["Current Stock"],
+      [["P001", "Signal Light", 25, "Shop count"]],
+      { origin: "A2" },
+    );
 
     const out = XLSX.write(wb, { type: "buffer", bookType: "xlsx" });
     const reparsed = XLSX.read(out, { type: "buffer" });
     const parsed = parseTemplateWorkbook(reparsed);
 
-    expect(parsed.sales!.grandTotal).toBe(120);
+    expect(parsed.sales!.grandTotal).toBe(150);
     expect(parsed.sales!.products[0].stockouts?.["2026-04"]).toBe(true);
+    expect(parsed.sales!.products[0].openingStock?.["2026-03"]).toBe(100);
+    expect(parsed.sales!.products[0].closingStock?.["2026-03"]).toBe(30);
+    expect(parsed.sales!.products[0].dataQuality?.["2026-03"]).toBe("reconciles");
+    expect(parsed.reconciliation).toEqual({ checked: 2, reconciles: 2, discrepancy: 0 });
+    expect(parsed.currentStock!.products[0]).toEqual({
+      code: "P001",
+      name: "Signal Light",
+      qty: 25,
+      note: "Shop count",
+    });
     expect(parsed.orders!.totals.projected).toBe(150);
     expect(parsed.orders!.totals.order).toBe(300);
     expect(parsed.stockoutMonths).toBe(1);

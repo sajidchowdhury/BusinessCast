@@ -79,6 +79,17 @@ columns to `sales_rows`: `stock_on_hand` and `stockout`. The clean import
 template fills them; the forecast uses them to separate observed sales from
 true demand. Existing rows keep `stockout = false`.
 
+### 3e. Add stock movements and current stock (0006)
+
+Run `supabase/migrations/0006_stock_movements.sql` after 0004. It adds the
+monthly stock columns to `sales_rows` (`opening_stock`, `stock_received`,
+`closing_stock`, `other_adjustments`, `data_quality`), a `unit` column to
+`products`, and the `stock_snapshots` table for "opening stock now" (Settings
+→ Current stock). The new import template fills the stock columns; rows that
+do not balance (closing = opening + received − sold + adjustments) are stored
+as-is with a `discrepancy` flag — nothing is ever corrected silently. The
+forecast page needs this migration before it will load.
+
 ## 4. Turn on email login
 
 1. Go to **Authentication -> Sign In / Providers**.
