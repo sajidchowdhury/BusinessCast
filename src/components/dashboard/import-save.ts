@@ -635,6 +635,9 @@ export async function savePurchaseOrdersImport(
   }
 
   const rows = input.orders.map((order) => ({
+    // RLS on purchase_orders is `with check (owner_id = auth.uid())`, so every
+    // row must carry the owner explicitly.
+    owner_id: ownerId,
     product_id: productIds.get(order.code),
     ref: order.ref,
     order_date: order.orderDate,

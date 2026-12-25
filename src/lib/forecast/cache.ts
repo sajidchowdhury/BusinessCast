@@ -285,6 +285,7 @@ export async function readCacheAll(
  */
 export async function writeCache(
   client: Client,
+  ownerId: string,
   kind: string,
   date: string,
   results: ForecastResult[],
@@ -292,14 +293,18 @@ export async function writeCache(
   key: string,
   extras?: PlannerExtrasMap,
 ): Promise<void> {
+  // owner_id must be set explicitly: the table's policy is
+  // `with check (owner_id = auth.uid())`, so a row without it is rejected.
   const { error: deleteError } = await client
     .from("forecast_cache")
     .delete()
+    .eq("owner_id", ownerId)
     .eq("festival_kind", kind)
     .eq("festival_date", date);
   if (deleteError) throw new Error(deleteError.message);
 
   const rows = results.map((r) => ({
+    owner_id: ownerId,
     festival_kind: kind,
     festival_date: date,
     product_id: r.productId,
@@ -358,6 +363,7 @@ export async function readBacktest(
 
 export async function writeBacktest(
   client: Client,
+  ownerId: string,
   kind: string,
   date: string,
   report: unknown,
@@ -366,6 +372,7 @@ export async function writeBacktest(
 ): Promise<void> {
   const { error } = await client.from("backtest_cache").upsert(
     {
+      owner_id: ownerId,
       festival_kind: kind,
       festival_date: date,
       report,

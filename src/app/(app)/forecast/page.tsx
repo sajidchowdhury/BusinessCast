@@ -244,6 +244,10 @@ export default async function ForecastPage({
     );
   }
 
+  // The cache is owner-scoped by RLS, so writes must carry the owner id.
+  const { data: { user } } = await supabase.auth.getUser();
+  const ownerId = user?.id ?? null;
+
   const search = (q ?? "").trim();
   const sortKey: SortKey = SORT_KEYS.includes(sort as SortKey) ? (sort as SortKey) : "orderQty";
   const requestedPage = Math.max(1, Number(pageParam) || 1);
@@ -449,20 +453,25 @@ export default async function ForecastPage({
     for (const [id, history] of histories) {
       unitsSold.set(id, history.reduce((t, p) => t + p.qty, 0));
     }
-    try {
-      await writeCache(
-        supabase,
-        target.kind,
-        target.date,
-        results,
-        newestImport,
-        key,
-        plannerExtrasFromHistories(histories, unitsSold),
-      );
-    } catch (err) {
-      const message = err instanceof Error ? err.message : String(err);
-      if (!isMissingCacheTable(message)) throw err;
-      cacheMissing = true; // migration 0011 not run: the page still works, just slower
+    // A missing session or a failed write only costs speed: the page already
+    // has its results, so it must still render.
+    if (ownerId) {
+      try {
+        await writeCache(
+          supabase,
+          ownerId,
+          target.kind,
+          target.date,
+          results,
+          newestImport,
+          key,
+          plannerExtrasFromHistories(histories, unitsSold),
+        );
+      } catch (err) {
+        const message = err instanceof Error ? err.message : String(err);
+        if (!isMissingCacheTable(message)) throw err;
+        cacheMissing = true; // migration 0011 not run: the page still works, just slower
+      }
     }
   }
 

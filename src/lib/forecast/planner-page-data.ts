@@ -415,8 +415,20 @@ export async function loadPlannerPage(
   // Refill both caches so the next visit is a read. A failure here (for
   // example migration 0012 not run yet) only means the page stays slow.
   try {
-    await writeCache(client, target.kind, target.date, results, newestImport, key, extras);
-    await writeBacktest(client, target.kind, target.date, backtest, newestImport, key);
+    const { data } = await client.auth.getUser();
+    const ownerId = data.user?.id;
+    if (!ownerId) throw new Error("Not signed in.");
+    await writeCache(
+      client,
+      ownerId,
+      target.kind,
+      target.date,
+      results,
+      newestImport,
+      key,
+      extras,
+    );
+    await writeBacktest(client, ownerId, target.kind, target.date, backtest, newestImport, key);
   } catch {
     // The sheet is already built; the cache is an optimisation.
   }
