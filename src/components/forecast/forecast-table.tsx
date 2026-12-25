@@ -46,7 +46,7 @@ export default function ForecastTable({
       let cmp = 0;
       if (sortKey === "name") cmp = a.productName.localeCompare(b.productName);
       else if (sortKey === "confidence") cmp = CONFIDENCE_RANK[a.confidence] - CONFIDENCE_RANK[b.confidence];
-      else if (sortKey === "mape") cmp = (a.mape ?? 999) - (b.mape ?? 999);
+      else if (sortKey === "mape") cmp = (a.mape ?? a.mapePooled ?? 999) - (b.mape ?? b.mapePooled ?? 999);
       else cmp = a[sortKey] - b[sortKey];
       return sortDir === "asc" ? cmp : -cmp;
     });
@@ -171,7 +171,17 @@ export default function ForecastTable({
                     </span>
                   </td>
                   <td className="px-3 py-2.5 text-right tabular-nums">
-                    {r.mape === null ? "—" : `${r.mape.toFixed(1)}%`}
+                    {r.mape !== null ? (
+                      `${r.mape.toFixed(1)}%`
+                    ) : r.mapePooled !== null ? (
+                      // No window was both fully observed and predicted without
+                      // pooled evidence, so this is an upper bound, not accuracy.
+                      <span title="Borrowed pooled evidence or an imputed target — an upper bound on skill, not a measured accuracy.">
+                        ≈{r.mapePooled.toFixed(1)}%*
+                      </span>
+                    ) : (
+                      "—"
+                    )}
                   </td>
                   <td className="px-3 py-2.5 text-right">
                     <button

@@ -29,6 +29,10 @@ export interface ParsedSalesProduct {
   /** Optional stock snapshot and stockout flag from the clean template. */
   stockOnHand?: Partial<Record<MonthKey, number>>;
   stockouts?: Partial<Record<MonthKey, boolean>>;
+  /** Measurement unit from the Products sheet (pcs, kg, set). */
+  unit?: string | null;
+  /** Product category from the Products sheet, when the file has one. */
+  category?: string | null;
   /** Monthly stock movements (migration 0006). Blank = not provided. */
   openingStock?: Partial<Record<MonthKey, number>>;
   stockReceived?: Partial<Record<MonthKey, number>>;
@@ -67,6 +71,8 @@ export interface ParsedOrderProduct {
   code?: string | null;
   picNo: string | null;
   category: string; // sheet name
+  /** Measurement unit from the Products sheet (pcs, kg, set). */
+  unit?: string | null;
   priceRange: string | null; // High / Mid / Low
   cp: number | null;
   supplier: string | null;

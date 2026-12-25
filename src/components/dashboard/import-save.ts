@@ -267,6 +267,8 @@ export async function saveSalesImport(input: SalesSaveInput): Promise<SaveResult
             name: p.name,
             pic_no: p.picNo,
             code: p.code,
+            unit: p.unit ?? null,
+            category: p.category ?? null,
             source: "sales",
           },
         });
@@ -453,6 +455,7 @@ export async function saveOrdersImport(input: OrdersSaveInput): Promise<SaveResu
             name: p.name,
             pic_no: p.picNo,
             code: p.code ?? null,
+            unit: p.unit ?? null,
             category: p.category,
             price_range: p.priceRange,
             cp: p.cp,

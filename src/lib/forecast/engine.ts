@@ -92,6 +92,12 @@ export interface FestivalWindowSample {
    * window was censored and could not be estimated
    */
   actual: number | null;
+  /**
+   * True when every month in the window was observed — none censored, none
+   * imputed. Only these windows feed the headline MAPE: scoring a model
+   * against its own imputation flatters it (audit D-3).
+   */
+  observed: boolean;
   /** what the model would have predicted for that window */
   predicted: number | null;
   /**
@@ -123,7 +129,21 @@ export interface ForecastResult {
   orderQty: number;
   investment: number | null;
   confidence: Confidence;
+  /**
+   * Out-of-sample MAPE over windows that were fully observed AND predicted
+   * from this product's own earlier windows. Null when no such window exists —
+   * an honest "not measured" instead of a flattering number (audit D-3/D-4).
+   */
   mape: number | null;
+  /**
+   * The wider figure: includes pooled predictions and windows whose target was
+   * partly imputed. The UI labels it as an upper bound on skill, not accuracy.
+   */
+  mapePooled: number | null;
+  /** Windows behind `mape`. */
+  scoredWindows: number;
+  /** Windows behind `mapePooled`. */
+  pooledScoredWindows: number;
   backtestMonths: number;
   historyMonths: number;
   censoredMonths: number;
@@ -150,11 +170,16 @@ export interface ForecastResult {
   /** The growth percent actually applied (learned or manual). */
   growthPercentApplied: number;
   /**
-   * Phase 5: the P90 spread used on the separated path
-   * (max(25% floor, observed uplift variance)); null on the combined path,
-   * which keeps the v1 MAPE-based range.
+   * Phase 5: the observed uplift variance on the separated path; null on the
+   * combined path. Kept for the explanation, not the band itself.
    */
   spread: number | null;
+  /**
+   * The multiplier actually used for the P90 band: the widest of the 25%
+   * floor, the backtest error, the uplift variance and the realised
+   * out-of-sample error (audit D-5).
+   */
+  band: number;
   explanation: string[];
 }
 
@@ -228,6 +253,29 @@ function sampleVariance(values: number[]): number {
   );
 }
 
+/** Linear-interpolated quantile of a list; 0 for an empty list. */
+function quantile(values: number[], q: number): number {
+  if (values.length === 0) return 0;
+  const sorted = [...values].sort((a, b) => a - b);
+  const pos = (sorted.length - 1) * q;
+  const lo = Math.floor(pos);
+  const hi = Math.ceil(pos);
+  return sorted[lo] + (sorted[hi] - sorted[lo]) * (pos - lo);
+}
+
+/** MAPE over a set of scored windows; null when nothing is scoreable. */
+function mapeOf(samples: FestivalWindowSample[]): number | null {
+  const usable = samples.filter(
+    (s) => s.actual !== null && s.actual > 0 && s.predicted !== null,
+  );
+  if (usable.length === 0) return null;
+  return (
+    (usable.reduce((t, s) => t + Math.abs(s.actual! - s.predicted!) / s.actual!, 0) /
+      usable.length) *
+    100
+  );
+}
+
 /** Number of calendar months a date range touches, inclusive. */
 export function monthsInWindow(start: string, end: string): number {
   const s = new Date(`${start}T00:00:00Z`);
@@ -290,6 +338,10 @@ function buildSamples(
     const startMonth = monthKey(windowStart);
     const endMonth = monthKey(festival.date);
     const windowMonthsCount = monthsInWindow(windowStart, festival.date);
+
+    // A festival that predates the data has nothing to score and nothing to
+    // teach; listing it only adds a "no data" row to the Why panel.
+    if (!history.some((p) => p.month >= startMonth && p.month <= endMonth)) continue;
 
     const prior = history.filter((p) => p.month < startMonth);
     const base = baseDemand(prior, { pooledMonthRatios });
@@ -362,6 +414,7 @@ function buildSamples(
         usable.length === windowPoints.length && windowPoints.length > 0
           ? windowDemand
           : null,
+      observed: censored === 0 && windowPoints.length > 0,
       predicted: predictedValue,
       separated,
       pooled: pooledUsed && predictedValue !== null,
@@ -468,38 +521,55 @@ export function computeForecast(input: ForecastInput): ForecastResult {
   const investment =
     input.costPrice !== null ? Math.round(orderQty * input.costPrice) : null;
 
-  // Backtest: compare predicted vs actual only for windows where every month
-  // has a demand value (observed or imputed).
-  const scored = samples.filter(
+  // Backtest. `scoreable` is everything that can be compared at all; `scored`
+  // is the honest subset — fully observed windows predicted from the product's
+  // own earlier windows, with no pooled ratio and no imputed target. Scoring a
+  // model against its own imputation, or with a pooled ratio that already saw
+  // the window it is scoring, flatters it: measured at 10.3% reported against
+  // 32.0% realised on the same window before this split (audit D-3/D-4).
+  const scoreable = samples.filter(
     (s) => s.actual !== null && s.actual > 0 && s.predicted !== null,
   );
-  const mape =
-    scored.length > 0
-      ? (scored.reduce((t, s) => t + Math.abs(s.actual! - s.predicted!) / s.actual!, 0) /
-          scored.length) *
-        100
-      : null;
+  const scored = scoreable.filter((s) => s.observed && !s.pooled);
+  const mape = mapeOf(scored);
+  const mapePooled = mapeOf(scoreable);
 
   // High confidence needs at least two scored festival windows: one window is
   // not enough evidence that the index generalizes.
+  const evidence = mape ?? mapePooled;
   let confidence: Confidence = "Low";
   if (historyMonths >= 9 && scored.length >= 2 && mape !== null && mape <= 20) {
     confidence = "High";
   } else if (
     historyMonths >= 6 &&
-    (mape === null ? historyMonths >= 12 : mape <= 35)
+    (evidence === null ? historyMonths >= 12 : evidence <= 35)
   ) {
+    // Pooled-only evidence can justify Medium but never High: the pooled ratio
+    // saw the window it is being scored on, so it is not independent evidence.
     confidence = "Medium";
   }
 
-  const uncertainty = mape === null ? 0.25 : Math.max(0.1, Math.min(1, mape / 100));
-  const low = Math.max(0, Math.round(forecast * (1 - uncertainty)));
-  // P90 (§4 step 4): the zero-stockout quantity. Separated path: P50 ×
-  // (1 + spread) with the 25% floor. Combined path: the v1 MAPE-based band.
-  const high =
-    spread !== null
-      ? Math.round(forecast * (1 + spread))
-      : Math.round(forecast * (1 + uncertainty));
+  // The band is a range, not an accuracy claim, so it may use the pooled
+  // estimate when the measured one is unavailable — otherwise nulling the
+  // headline MAPE would silently shrink the range.
+  const bandError = mape ?? mapePooled;
+  const uncertainty = bandError === null ? 0.25 : Math.max(0.1, Math.min(1, bandError / 100));
+  // P90 (§4 step 4): the zero-stockout quantity. The band is now the widest of
+  // four signals on BOTH paths — the 25% floor, the backtest error, the
+  // observed uplift variance and the 90th percentile of realised
+  // out-of-sample error. Before this, the separated path took the variance of
+  // one or two ratios (0 with a single window) and the combined path took the
+  // MAPE, so the band covered the truth only 63-79% of the time against a 90%
+  // nominal target (audit D-5). With one window the quantile collapses to that
+  // one error, so coverage improves but cannot reach a true 90% — that needs
+  // more festival windows.
+  const errorSpread = quantile(
+    scoreable.map((s) => Math.abs(s.predicted! - s.actual!) / Math.max(s.actual!, 1)),
+    0.9,
+  );
+  const band = Math.max(spread ?? 0, uncertainty, errorSpread, 0.25);
+  const low = Math.max(0, Math.round(forecast * (1 - Math.min(band, 0.9))));
+  const high = Math.round(forecast * (1 + band));
 
   const explanation: string[] = [];
   if (base <= 0) {
@@ -554,9 +624,7 @@ export function computeForecast(input: ForecastInput): ForecastResult {
         `P50 forecast ${forecast} = season-expected ${Math.round(expected)} × uplift ${festivalIndex.toFixed(2)} × growth ${growth.toFixed(2)}, for the ${settings.festivalWindowDays}-day window before ${target.date}.`,
       );
       explanation.push(
-        upliftEvidence === "own"
-          ? `P90 ${high} = P50 × (1 + ${spread!.toFixed(2)}) — the zero-stockout quantity (spread = max(25% floor, observed uplift variance ${sampleVariance(ownRatios).toFixed(2)})).`
-          : `P90 ${high} = P50 × (1 + ${spread!.toFixed(2)}) — the zero-stockout quantity (pooled evidence, spread floor 25%).`,
+        `P90 ${high} = P50 × (1 + ${band.toFixed(2)}) — the zero-stockout quantity. Band = widest of the 25% floor, backtest error ${(uncertainty * 100).toFixed(0)}%, uplift variance ${sampleVariance(ownRatios).toFixed(2)} and realised error ${(errorSpread * 100).toFixed(0)}%.`,
       );
     } else {
       explanation.push(
@@ -574,7 +642,7 @@ export function computeForecast(input: ForecastInput): ForecastResult {
         `Growth: manual setting ${growthPercentApplied}% applied.`,
       );
       explanation.push(
-        `Range ${low}–${high} = P50 × (1 ± ${(uncertainty * 100).toFixed(0)}%) from the backtest.`,
+        `Range ${low}–${high} = P50 × (1 ± ${(band * 100).toFixed(0)}%) — the widest of the backtest error and the realised out-of-sample error.`,
       );
     }
     explanation.push(
@@ -584,10 +652,17 @@ export function computeForecast(input: ForecastInput): ForecastResult {
       `Order ${orderQty} = forecast + safety stock − current stock (${input.currentStock}) − arriving (${input.arrivingStock}).`,
     );
     explanation.push(
-      mape === null
-        ? "No complete festival window to backtest; confidence is based on history length."
-        : `Backtest MAPE ${mape.toFixed(1)}% over ${scored.length} festival window(s).`,
+      mape !== null
+        ? `Backtest MAPE ${mape.toFixed(1)}% over ${scored.length} fully observed festival window(s), predicted without pooled evidence — an out-of-sample number.`
+        : mapePooled !== null
+          ? `Backtest MAPE ≈ ${mapePooled.toFixed(1)}% over ${scoreable.length} window(s), but each one borrowed pooled evidence or an imputed target, so treat it as an upper bound on skill rather than a measured accuracy.`
+          : "No complete festival window to backtest; confidence is based on history length.",
     );
+    if (confidence === "Medium" && mape === null) {
+      explanation.push(
+        "High confidence needs two festival windows predicted from this product's own earlier windows; this history has fewer, so the ceiling is Medium by design.",
+      );
+    }
     if (input.currentStock + input.arrivingStock === 0) {
       explanation.push(
         "No stock or arriving data — the order quantity assumes zero on hand.",
@@ -611,6 +686,9 @@ export function computeForecast(input: ForecastInput): ForecastResult {
     investment,
     confidence,
     mape,
+    mapePooled,
+    scoredWindows: scored.length,
+    pooledScoredWindows: scoreable.length,
     backtestMonths: scored.length,
     historyMonths,
     censoredMonths,
@@ -622,6 +700,7 @@ export function computeForecast(input: ForecastInput): ForecastResult {
     growthSource,
     growthPercentApplied,
     spread,
+    band,
     explanation,
   };
 }

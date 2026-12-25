@@ -356,8 +356,12 @@ export default async function ForecastPage({
   const totalForecast = sum(results.map((r) => r.forecast));
   const totalOrder = sum(results.map((r) => r.orderQty));
   const totalInvestment = sum(results.map((r) => r.investment ?? 0));
+  // Measured MAPE only: windows that were fully observed and predicted without
+  // pooled evidence. `mapePooled` is reported separately because it is an
+  // upper bound on skill, not an accuracy.
   const mapes = results.map((r) => r.mape).filter((m): m is number => m !== null);
   const avgMape = mapes.length ? mapes.reduce((t, m) => t + m, 0) / mapes.length : null;
+  const pooledOnly = results.filter((r) => r.mape === null && r.mapePooled !== null).length;
   const high = results.filter((r) => r.confidence === "High").length;
   const medium = results.filter((r) => r.confidence === "Medium").length;
   const low = results.filter((r) => r.confidence === "Low").length;
@@ -423,6 +427,12 @@ export default async function ForecastPage({
           </p>
           <p className="mt-1 text-3xl font-extrabold tabular-nums">
             {avgMape === null ? "—" : `${avgMape.toFixed(1)}%`}
+          </p>
+          <p className="mt-0.5 text-[11px] text-slate-400">
+            {avgMape === null
+              ? "not measured yet"
+              : "fully observed windows only, no pooled evidence"}
+            {pooledOnly > 0 ? ` · ${pooledOnly} product${pooledOnly === 1 ? "" : "s"} shown as ≈*` : ""}
           </p>
           <p className="mt-0.5 text-[11px] text-slate-400">
             {high} high · {medium} medium · {low} low confidence

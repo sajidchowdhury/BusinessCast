@@ -45,6 +45,9 @@ function result(overrides: Partial<ForecastResult>): ForecastResult {
     investment: 7000,
     confidence: "Medium",
     mape: 12.5,
+    mapePooled: 12.5,
+    scoredWindows: 2,
+    pooledScoredWindows: 2,
     backtestMonths: 2,
     historyMonths: 24,
     censoredMonths: 1,
@@ -56,6 +59,7 @@ function result(overrides: Partial<ForecastResult>): ForecastResult {
     growthSource: "manual",
     growthPercentApplied: 0,
     spread: 0.3,
+    band: 0.3,
     explanation: ["Base demand 100 units/month."],
     ...overrides,
   };

@@ -273,6 +273,8 @@ function parseSales(
         name: cellText(row[nameCol]) || info?.name || code,
         picNo: info?.picNo ?? null,
         code,
+        unit: info?.unit ?? null,
+        category: info?.category ?? null,
         months: {},
         totalFromColumn: null,
         stockOnHand: {},
@@ -458,6 +460,7 @@ function parseOrders(
         name: cellText(row[nameCol]) || info?.name || code,
         code,
         picNo: info?.picNo ?? null,
+        unit: info?.unit ?? null,
         category:
           (catCol >= 0 ? cellText(row[catCol]) : "") ||
           info?.category ||

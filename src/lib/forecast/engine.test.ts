@@ -625,3 +625,117 @@ describe("buildPooledFestivalRatios", () => {
     expect(buildPooledFestivalRatios([p1], festivals, 60).eid_fitr).toBeUndefined();
   });
 });
+
+describe("computeForecast — honest backtest (audit D-3/D-4/D-5)", () => {
+  // 36 months from 2024-01: the 2024 window has no prior history, the 2025
+  // window produces the first usable ratio, and 2026 is the only window that
+  // can be scored. February 2026 is a stockout, so that window is imputed.
+  const censoredHistory = series(
+    "2024-01",
+    36,
+    [
+      "2024-01", "2024-02", "2024-03",
+      "2025-01", "2025-02", "2025-03",
+      "2026-01", "2026-03",
+    ],
+    100,
+    300,
+    ["2026-02"],
+  );
+
+  it("scores only windows that were fully observed", () => {
+    const result = computeForecast({
+      productId: "p1",
+      productName: "Signal",
+      history: censoredHistory,
+      festivals,
+      target: target2027,
+      settings,
+      currentStock: 0,
+      arrivingStock: 0,
+      costPrice: null,
+    });
+    // The 2026 window was predicted correctly, but one of its months had to be
+    // imputed — so it must not count as measured accuracy.
+    expect(result.mape).toBeNull();
+    expect(result.mapePooled).toBeCloseTo(0, 5);
+    expect(result.scoredWindows).toBe(0);
+    expect(result.pooledScoredWindows).toBe(1);
+    expect(
+      result.explanation.some((l) => l.includes("upper bound on skill")),
+    ).toBe(true);
+  });
+
+  it("never reaches High confidence on pooled or imputed evidence alone", () => {
+    const result = computeForecast({
+      productId: "p1",
+      productName: "Signal",
+      history: censoredHistory,
+      festivals,
+      target: target2027,
+      settings,
+      currentStock: 0,
+      arrivingStock: 0,
+      costPrice: null,
+    });
+    expect(result.mape).toBeNull();
+    expect(result.confidence).toBe("Medium");
+  });
+
+  it("widens P90 to cover a realised miss, not just the uplift variance", () => {
+    // One own window whose ratio is 1 (the festival simply did not lift that
+    // year), so the variance is 0 — but the pooled prediction of 900 missed the
+    // actual 300 by 200%. The old band stayed at the 25% floor.
+    const qty: Record<string, number> = {};
+    const history = monthSeq("2024-01", 36).map((month) => ({
+      month,
+      qty: qty[month] ?? 100,
+      stockout: false,
+      stockOnHand: 50,
+    }));
+    const result = computeForecast({
+      productId: "p1",
+      productName: "Signal",
+      history,
+      festivals: [
+        { kind: "eid_fitr", name: "Eid-ul-Fitr", date: "2026-07-10" },
+        { kind: "eid_fitr", name: "Eid-ul-Fitr", date: "2027-07-10" },
+      ],
+      target: { kind: "eid_fitr", name: "Eid-ul-Fitr", date: "2027-07-10" },
+      settings,
+      currentStock: 0,
+      arrivingStock: 0,
+      costPrice: null,
+      pooledFestivalRatios: { eid_fitr: 3 },
+    });
+    expect(result.seasonModel).toBe("separated");
+    expect(result.spread).toBeCloseTo(0.25, 5); // one ratio, so only the floor
+    expect(result.band).toBeCloseTo(2, 5); // the realised miss drives the band
+    expect(result.high).toBe(Math.round(result.forecast * 3));
+  });
+
+  it("skips festivals that predate the data instead of listing an empty window", () => {
+    const history = series("2025-01", 24, [
+      "2025-01", "2025-02", "2025-03",
+      "2026-01", "2026-02", "2026-03",
+    ]);
+    const result = computeForecast({
+      productId: "p1",
+      productName: "Signal",
+      history,
+      festivals,
+      target: target2027,
+      settings,
+      currentStock: 0,
+      arrivingStock: 0,
+      costPrice: null,
+    });
+    // The shared fixture starts in 2023; with data from 2025 that window has
+    // nothing to score and must not appear in the Why panel.
+    expect(result.indexSamples.some((s) => s.date === "2023-03-20")).toBe(false);
+    expect(result.indexSamples.map((s) => s.date)).toEqual([
+      "2025-03-20",
+      "2026-03-20",
+    ]);
+  });
+});
