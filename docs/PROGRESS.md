@@ -1,5 +1,29 @@
 # PROGRESS
 
+- Phase 3 (festival roadmap) code complete: migration 0007 creates
+  calendar_events — global seed rows (owner_id null, 80 rows for 2025–2028)
+  plus owner overrides, region 'BD' demand events / 'CN' supply events, with
+  pre_days, shutdown flag, source chip (fixed / announced / expected /
+  estimated / planning) and owner-only RLS that still lets every signed-in
+  user read the global rows. Seeded from real announcements: Ramadan 2026
+  starts Feb 19 with Eid Mar 21 (BD), CNY 2027 Feb 6 with shutdown window
+  Jan 25 – Feb 22, Golden Weeks Oct 1–7 — the Eid-2027 sea order deadline
+  Phase 6 needs. Override rule: an owner row replaces the global rows of the
+  same (region, kind, year of start_date), because moving a date after moon
+  sighting IS the edit. festivals.ts is DB-backed (loadCalendarEvents never
+  throws; demandFestivals reproduces the exact pre-Phase-3 list when the
+  table is missing, so the forecast engine's behaviour is unchanged) and
+  every Eid-ul-Fitr pre_days is the exact distance back to that year's
+  Ramadan start, so the window starts at Ramadan start, not a fixed N days.
+  New Calendar screen: two-region view, year switcher 2025–2028, inline
+  date/pre-days/note editing saved as owner rows, "Revert to built-in",
+  moon-sighting hints; layout countdown and forecast selector chips read the
+  same resolved calendar. 114 tests green (20 new: resolver, Eid month shift
+  2025→2028, shutdown windows, fallback equivalence, and a consistency test
+  that keeps the TS seed mirror in step with the SQL seed), typecheck + build
+  clean. Owner to do: run 0007 in Supabase, then confirm the 'expected'
+  dates on the calendar screen after moon sighting / the State Council
+  announcement.
 - Phase 2 (festival roadmap) code complete: migration 0008 creates
   purchase_orders (ref, product, order date, qty, sea/air mode, ship date,
   ETA, received date, status; one PO per ref per owner, blank refs are
