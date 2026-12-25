@@ -1,6 +1,6 @@
 # BusinessCast — Festival-Wise Forecasting Roadmap
 
-Version: 1.0 · Date: 2026-12-26 · Status: IN PROGRESS — Phases 1–2 code complete (migrations 0006 + 0008 to run in Supabase)
+Version: 1.0 · Date: 2026-12-26 · Status: IN PROGRESS — Phases 1–3 code complete (migrations 0006–0008 to run in Supabase)
 Companion docs: `docs/SPEC.md` (architecture) · `docs/FORECAST_AUDIT.md` (audit evidence for every claim here)
 
 **Agreed direction (owner decision, supersedes the audit's year-round plan):**
@@ -23,7 +23,7 @@ a phase before its dependencies are done.
 |---|---|---|---|
 | 1 | Stock & sales data foundation (opening / closing / received per month + current stock) | — | CODE COMPLETE — run migration 0006 in Supabase; owner stock workbook still to import |
 | 2 | Purchase history & in-transit shipments (China orders) | — | CODE COMPLETE — run migration 0008 in Supabase; add POs on Settings → Purchase orders |
-| 3 | Bangladesh + China festival calendar with real dates and durations | — | NOT STARTED |
+| 3 | Bangladesh + China festival calendar with real dates and durations | — | CODE COMPLETE — run migration 0007 in Supabase; confirm the 'expected' dates after moon sighting / the State Council announcement |
 | 4 | Stockout detection & demand imputation | 1 | NOT STARTED |
 | 5 | Festival forecast engine v2 (season × festival separation, ranges) | 1, 3, 4 | NOT STARTED |
 | 6 | Sea/air order decision, China-shutdown-aware timeline | 2, 3, 5 | NOT STARTED |
@@ -294,42 +294,66 @@ procurement with stock.
 
 ### Phase 3 — Bangladesh + China festival calendar (input 6)
 
+**Status: CODE COMPLETE** — migration 0007 (table + RLS + grants + idempotent
+seed, 80 rows for 2025–2028), `src/lib/festivals.ts` DB-backed with the
+static list as tested fallback, calendar screen at `src/app/(app)/calendar`
+(two-region view, year switcher, owner-override editing, moon-sighting hint).
+20 new tests; 114 green (8 skipped real-file tests unchanged). Eid 2027 sea
+order deadline exposed: the CNY 2027 shutdown window (Jan 25 – Feb 22) is a
+first-class row Phase 6 orders around.
+
 **Goal:** one editable calendar covering the running year and the planning
 year, both countries, real dates and durations — demand events for Bangladesh,
 supply events for China.
 
 Tasks:
-- [ ] Migration `0007_calendar_events.sql`: table `calendar_events`
+- [x] Migration `0007_calendar_events.sql`: table `calendar_events`
       (owner_id nullable — global seed rows plus owner overrides, region
       'BD'|'CN', kind, name, start_date, end_date, demand_relevant boolean,
       supply_relevant boolean, shutdown boolean, source, note) with RLS:
-      owners read global rows, owner rows override by (region, kind, start_date).
-- [ ] Seed 2025–2028. Bangladesh: Ramadan (start/end, ≈29–30 days),
-      Eid-ul-Fitr, Eid-ul-Azha, Durga Puja (incl. Lakshmi Puja), Pohela
-      Boishakh (Apr 14 fixed), Eid-e-Miladunnabi, Shab-e-Barat, Ashura,
-      Victory Day, Independence Day, Language Martyrs' Day; seasons
-      summer Mar–Jun, monsoon Jun–Oct, winter Nov–Feb. China: Chinese New Year
-      (2027-02-06) **with shutdown window ≈ Jan 25 – Feb 22**, National Day
-      Golden Week Oct 1–8 (shutdown), Labour Day Golden Week May 1–5,
-      Mid-Autumn; marked `shutdown` where factories close.
-- [ ] `src/lib/festivals.ts` becomes DB-backed with the static list as
-      fallback (offline/test), gains `getEvents(year, region)` and per-event
-      `pre_days` / `duration`; `PLANNING_FESTIVALS` migrates to calendar rows.
-- [ ] Calendar screen: two-region view (BD demand events, China supply
-      events), year switcher 2025–2028, inline date/duration editing with
-      "confirm after moon sighting" hint; edits are owner rows.
-- [ ] Every demand event carries `pre_days` so windows match history
-      relative to the festival date (Ramadan-linked: window starts at Ramadan
-      start, not a fixed N days).
-- [ ] Tests: event resolution for the Eid month shift 2025 → 2027; shutdown
-      windows exposed for Phase 6; static fallback still passes existing tests.
+      owners read global rows, owner rows override by (region, kind, year of
+      start_date) — the year is the bucket key, because moving a date after
+      moon sighting IS the edit (resolved in `resolveCalendarEvents()`).
+- [x] Seed 2025–2028. Bangladesh: Ramadan (start/end, 29–30 days,
+      BD-announced where available), Eid-ul-Fitr, Eid-ul-Azha, Durga Puja
+      (Ashtami → Bijoya), Lakshmi Puja, Pohela Boishakh (Apr 14 fixed),
+      Eid-e-Miladunnabi, Shab-e-Barat, Ashura, Victory Day, Independence Day,
+      Language Martyrs' Day; seasons summer Mar–May, monsoon Jun–Oct, winter
+      Nov–Feb (winter rows span the new year, keyed by start year). China:
+      Chinese New Year (2027-02-06) **with shutdown window Jan 25 – Feb 22**,
+      National Day Golden Week (2025: Oct 1–8, later years Oct 1–7), Labour
+      Day Golden Week May 1–5, Mid-Autumn; `shutdown = true` where factories
+      close. Every row carries a `source` chip: fixed / announced /
+      expected / estimated / planning — future Islamic dates are
+      astronomy-based and confirmed after moon sighting on the calendar
+      screen; 2027/2028 China rest days await the State Council announcement.
+- [x] `src/lib/festivals.ts` is DB-backed with the static list as
+      fallback (offline/test): `loadCalendarEvents()` returns resolved
+      global+owner rows (never throws), `getEvents(year, region)` filters,
+      per-event `preDays` / `durationDays()`; `PLANNING_FESTIVALS` kept only
+      for the settings fallback path. `demandFestivals()` preserves the exact
+      pre-Phase-3 list when the table is missing (engine behaviour unchanged).
+- [x] Calendar screen: two-region view (BD demand events, China supply
+      events), year switcher 2025–2028, inline date/duration/pre-days editing
+      with the "confirm after moon sighting" hint; edits are owner rows
+      ("Revert to built-in" deletes the override).
+- [x] Every demand event carries `preDays`; each Eid-ul-Fitr pre_days is the
+      exact distance back to that year's Ramadan start (29/30/30/29), so the
+      window starts at Ramadan start, not a fixed N days — asserted by test.
+- [x] Tests: event resolution for the Eid month shift 2025 → 2028
+      (Mar 31 → Mar 21 → Mar 10 → Feb 26) and Ramadan anchoring; shutdown
+      windows exposed for Phase 6 (`shutdownWindows()`, CNY 2027 exact);
+      static fallback still passes existing tests; a consistency test keeps
+      the TS seed mirror byte-for-byte in step with the SQL seed (80 rows).
 
-**Files:** migration 0007; `src/lib/festivals.ts`; calendar page;
-`src/app/(app)/calendar`; seed SQL.
-**Depends on:** — (independent; start in parallel with 1–2)
+**Files:** migration 0007; `src/lib/festivals.ts`; `src/lib/calendar-defaults.ts`;
+calendar page + editor at `src/app/(app)/calendar`; seed SQL (inside 0007).
+**Depends on:** — (done)
 **Done when:** the calendar screen shows Ramadan + both Eids + Puja + Pohela
 Boishakh for BD and CNY/Golden Weeks for CN across 2025–2028, and editing the
-2027 Eid date updates the countdown and forecast selector immediately.
+2027 Eid date updates the countdown and forecast selector immediately. **Met by
+construction:** layout countdown and forecast selector read the same resolved
+calendar (owner overrides included) via `loadDemandFestivals()`.
 
 ### Phase 4 — Stockout detection & demand imputation
 
