@@ -1,6 +1,6 @@
 # BusinessCast — Festival-Wise Forecasting Roadmap
 
-Version: 1.0 · Date: 2026-12-26 · Status: CODE COMPLETE — all 7 phases done (migrations 0006–0009 to run in Supabase; Phases 4–5 and 7 need no migration)
+Version: 1.1 · Date: 2026-12-26 · Status: CODE COMPLETE — all 8 phases done (migrations 0006–0009 to run in Supabase; Phases 4–5, 7 and 8 need no migration)
 Companion docs: `docs/SPEC.md` (architecture) · `docs/FORECAST_AUDIT.md` (audit evidence for every claim here)
 
 **Agreed direction (owner decision, supersedes the audit's year-round plan):**
@@ -28,9 +28,11 @@ a phase before its dependencies are done.
 | 5 | Festival forecast engine v2 (season × festival separation, ranges) | 1, 3, 4 | CODE COMPLETE — no migration needed (season index and ranges are computed at read time) |
 | 6 | Sea/air order decision, China-shutdown-aware timeline | 2, 3, 5 | CODE COMPLETE — run migration 0009 in Supabase (idempotent guard; the sea/air columns were added by 0008) |
 | 7 | Festival Planner screen + backtest & confidence report | 5, 6 | CODE COMPLETE — no migration needed (Planner reads everything at read time) |
+| 8 | Data-layer integration verification (the §6 flow tested against DB-shaped rows) | 7 | CODE COMPLETE — no migration needed (test-only stub client + loader extraction, zero behaviour change) |
 
 Phases 1, 2 and 3 are independent and can run in parallel. Phase 4 needs 1.
-Phases 5–7 are strictly sequential.
+Phases 5–7 are strictly sequential. Phase 8 verifies the whole chain at the
+data layer, where no test looked before.
 
 ---
 
@@ -518,6 +520,64 @@ Tasks:
 **Done when:** you can pick Eid-ul-Fitr 2027, see a per-item buy sheet for all
 ABC-A items, export it to Excel, and the backtest report states plainly where
 the engine beats last-year-copy and where it does not.
+
+### Phase 8 — Data-layer integration verification
+
+**Goal:** prove the §6 user flow end-to-end at the data layer. The seven
+phases above tested their pure modules heavily, but the wiring — DB rows →
+history → engine → planner payload → buy-sheet rows — had no test at all.
+This phase adds the harness, extracts the one big inline loader, and pins the
+acceptance numbers as executable tests. No migration, no engine change, no
+new dependency.
+
+Tasks:
+- [x] Test-only stub Supabase client (`src/lib/supabase/stub-client.ts`):
+      the PostgREST slice the read paths use (head-count, paged selects,
+      plain selects, `maybeSingle`) over in-memory tables, with per-table
+      error injection that distinguishes a missing table (42P01) from a
+      missing column (42703) and a query log the tests assert on.
+- [x] `fetchAllRows` tested for the first time: the 1,000-row page loop
+      (1,250 rows → exactly 2 pages at ranges 0–999 / 1000–1999), a single
+      page at exactly 1,000, an empty table that issues no data query, the
+      null-count guard, and error propagation from both the head-count and
+      a failing page select.
+- [x] `settingsFromRow` tested: null row → defaults copy, the snake_case
+      mapping of every field, numeric-string tolerance, per-field garbage
+      fallbacks, timestamp slicing to ISO dates, and the documented
+      null-numeric-column edge (reads as 0 — shipped behaviour).
+- [x] Planner loader extracted verbatim from the page into
+      `src/lib/forecast/planner-page-data.ts`: `loadPlannerPage(client,
+      { festivalParam, today })` returns a discriminated outcome
+      (settings-error / data-error / no-target / ready) and the page
+      `src/app/(app)/planner/page.tsx` is now a thin renderer. Moved, not
+      rewritten — every branch behaves exactly as before.
+- [x] 14 integration tests over the stub client covering the §6 chain:
+      the Eid-ul-Fitr 2027 worked example built from DB rows (sea order-by
+      **2026-12-14** unshifted; air **2026-12-13** pulled 29 days by the
+      CNY closure with the named warning, and the collision notice carried
+      into the payload); snapshot > order-actual > zero stock fallbacks;
+      PO in-transit with ETA filtering and the will_receive fallback; ABC
+      ranking by the exact 80/95% rule; censor counting; missing 0006 /
+      0007 / 0008 fallbacks (the built-in calendar still shifts air 29
+      days); the 0005 / 0006 / 0004 / 0002–0004 setup hints; unknown
+      errors verbatim; `?festival=eid_azha` with the sea chain clipping
+      the CNY tail (Feb 20–22 → order 2027-02-17, shift 3, air unshifted);
+      no-target when every festival is past; an empty product list that
+      renders a zero sheet.
+- [x] Suite green after: **221 tests** (was 194 — +7 fetch-all, +7 settings,
+      +14 loader; zero removed), typecheck and build clean, production boot
+      smoke-tested (`next start`: / and /planner render, /login 200).
+
+**Files:** new `src/lib/supabase/stub-client.ts`,
+`src/lib/supabase/fetch-all.test.ts`, `src/lib/settings.test.ts`,
+`src/lib/forecast/planner-page-data.ts`,
+`src/lib/forecast/planner-page-data.test.ts`; rewritten-thin
+`src/app/(app)/planner/page.tsx`.
+**Depends on:** Phase 7.
+**Done when:** the whole §6 flow — settings, calendar, stock, POs, calendar
+fallback, buy sheet, order-by dates — passes against DB-shaped rows in
+tests, and the roadmap's Eid-ul-Fitr 2027 example is pinned as an executable
+assertion that fails loudly if any layer drifts.
 
 ---
 
