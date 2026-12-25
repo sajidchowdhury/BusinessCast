@@ -3,7 +3,13 @@ import type { ReactNode } from "react";
 import { createClient } from "@/lib/supabase/server";
 import { fetchAllRows } from "@/lib/supabase/fetch-all";
 import { settingsFromRow } from "@/lib/settings";
-import { FESTIVALS, nextFestival, type Festival, type FestivalKind } from "@/lib/festivals";
+import {
+  loadDemandFestivals,
+  nextFestival,
+  nextFestivalOfKind,
+  type Festival,
+  type FestivalKind,
+} from "@/lib/festivals";
 import {
   computeForecast,
   type ForecastResult,
@@ -105,21 +111,28 @@ export default async function ForecastPage({
   }
 
   const settings = settingsFromRow(settingsRow);
-  const festivalDates: Festival[] = [
-    { kind: "eid_fitr", name: "Eid-ul-Fitr", date: settings.eidFitrDate },
-    { kind: "eid_azha", name: "Eid-ul-Azha", date: settings.eidAzhaDate },
-    { kind: "durga_puja", name: "Durga Puja", date: settings.durgaPujaDate },
-  ];
-  const allFestivals: Festival[] = [
-    ...FESTIVALS.filter((f) => f.date < "2027-01-01"),
-    ...festivalDates,
-  ];
+  // Festival list: DB calendar rows (global + owner overrides) win; the old
+  // static-2025 + settings-2027 list is the fallback when 0007 is not run.
+  const allFestivals: Festival[] = await loadDemandFestivals(supabase, settings);
 
   const today = new Date().toISOString().slice(0, 10);
   const requested = festivalParam
-    ? festivalDates.find((f) => f.kind === festivalParam)
+    ? nextFestivalOfKind(festivalParam as FestivalKind, today, allFestivals)
     : undefined;
-  const target = requested ?? nextFestival(today, festivalDates) ?? null;
+  const target = requested ?? nextFestival(today, allFestivals) ?? null;
+
+  // Selector chips: one per scored kind, dated with its next occurrence
+  // from the calendar — an owner edit updates these immediately.
+  const selectorKinds: Array<{ kind: FestivalKind; name: string; date: string }> = (
+    ["eid_fitr", "eid_azha", "durga_puja"] as FestivalKind[]
+  ).map((kind) => {
+    const festival = nextFestivalOfKind(kind, today, allFestivals);
+    return {
+      kind,
+      name: festival?.name ?? kind,
+      date: festival?.date ?? "—",
+    };
+  });
 
   let products: ProductRow[] = [];
   let salesRows: SalesRow[] = [];
@@ -346,7 +359,7 @@ export default async function ForecastPage({
       </header>
 
       <div className="flex flex-wrap gap-2">
-        {festivalDates.map((festival) => (
+        {selectorKinds.map((festival) => (
           <Link
             key={festival.kind}
             href={`/forecast?festival=${festival.kind}`}
