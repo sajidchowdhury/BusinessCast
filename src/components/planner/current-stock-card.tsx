@@ -2,10 +2,12 @@
 
 /**
  * "Opening stock now" — a dated stock count per product (migration 0006).
- * Quick entry: type the quantities you can see on the shelf, or bulk-fill
- * from a sheet (the template's Current Stock sheet, or any sheet with a
- * Product Code + quantity header). Saving upserts stock_snapshots, one row
- * per product: the latest count replaces the previous one.
+ * Phase 7: this quick entry lives on the Planner screen (it moved out of
+ * Settings), right under the buy sheet it feeds. Quick entry: type the
+ * quantities you can see on the shelf, or bulk-fill from a sheet (the
+ * template's Current Stock sheet, or any sheet with a Product Code +
+ * quantity header). Saving upserts stock_snapshots, one row per product:
+ * the latest count replaces the previous one.
  */
 import { useEffect, useMemo, useRef, useState } from "react";
 import { useRouter } from "next/navigation";

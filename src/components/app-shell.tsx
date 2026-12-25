@@ -42,6 +42,16 @@ function ForecastIcon({ className = "" }: { className?: string }) {
   );
 }
 
+function PlannerIcon({ className = "" }: { className?: string }) {
+  return (
+    <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
+      <rect x="5" y="4" width="14" height="17" rx="2" />
+      <path d="M9 4V2.5h6V4" />
+      <path d="M9 10h6M9 14h6M9 18h4" />
+    </svg>
+  );
+}
+
 function CalendarIcon({ className = "" }: { className?: string }) {
   return (
     <svg className={className} viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="1.8" strokeLinecap="round" strokeLinejoin="round" aria-hidden="true">
@@ -74,6 +84,7 @@ const NAV: NavItem[] = [
   { href: "/dashboard", label: "Dashboard", icon: DashboardIcon },
   { href: "/products", label: "Products", icon: ProductsIcon },
   { href: "/forecast", label: "Forecast", icon: ForecastIcon },
+  { href: "/planner", label: "Planner", icon: PlannerIcon },
   { href: "/calendar", label: "Calendar", icon: CalendarIcon },
   { href: "/timeline", label: "Timeline", icon: TimelineIcon },
   { href: "/settings", label: "Settings", icon: SettingsIcon },

@@ -45,6 +45,76 @@ export interface PlannerItem {
   confidence: Confidence;
   /** Where the festival uplift came from (own / pooled / insufficient). */
   upliftEvidence: ForecastResult["upliftEvidence"];
+  /**
+   * Phase 7: the engine's line-by-line arithmetic for the "Why?" expansion —
+   * carried verbatim so the Planner explains numbers exactly like the
+   * Forecast screen does.
+   */
+  explanation: string[];
+}
+
+// ---------------------------------------------------------------------------
+// Risk badges (Phase 7) — presentation arithmetic on top of the payload.
+// Pure, so the table and the exported buy sheet show identical labels.
+// ---------------------------------------------------------------------------
+
+export interface RiskFlags {
+  /**
+   * "high" when current + arriving cannot even cover P50 — a stockout is
+   * the likely outcome. "medium" when the shelf covers P50 but not P90
+   * (residual stockout risk inside the range). null when the shelf covers
+   * P90 or when there is no forecast at all (P50 = 0).
+   */
+  stockoutRisk: "high" | "medium" | null;
+  /**
+   * True when there IS a forecast (P90 > 0) and current + arriving already
+   * cover it: any further order is likely to strand leftover units after
+   * the festival.
+   */
+  leftoverRisk: boolean;
+  /** The exact chip text shown on screen and in the exported sheet. */
+  label: string;
+}
+
+export function plannerRisk(item: PlannerItem): RiskFlags {
+  const cover = item.currentStock + item.arrivingStock;
+  const stockoutRisk: RiskFlags["stockoutRisk"] =
+    item.p50 <= 0
+      ? null
+      : cover < item.p50
+        ? "high"
+        : cover < item.p90
+          ? "medium"
+          : null;
+  const leftoverRisk = item.p90 > 0 && cover >= item.p90;
+  const parts: string[] = [];
+  if (stockoutRisk === "high") parts.push("Stockout risk");
+  else if (stockoutRisk === "medium") parts.push("Short of P90");
+  if (leftoverRisk) parts.push("Leftover risk");
+  return {
+    stockoutRisk,
+    leftoverRisk,
+    label: parts.length > 0 ? parts.join(" · ") : "OK",
+  };
+}
+
+/**
+ * One fully decorated buy-sheet row: a PlannerItem joined with the ABC
+ * rank, the data-quality stats and the risk flags (Phase 7). The screen
+ * and the .xlsx export both consume this exact shape, so the exported
+ * numbers cannot drift from the screen.
+ */
+export interface PlannerRow extends PlannerItem {
+  abc: "A" | "B" | "C";
+  /** Classified history months for the product (observed + censored). */
+  monthsObserved: number;
+  censoredMonths: number;
+  likelyPartialMonths: number;
+  /** Months whose reconciliation flagged a discrepancy. */
+  qualityFlags: number;
+  /** Percent of history months censored (0–100). */
+  censoredShare: number;
+  risk: RiskFlags;
 }
 
 export interface PlannerTotals {
@@ -100,6 +170,7 @@ export function buildPlannerPayload(input: PlannerInput): PlannerPayload {
     investment: r.investment,
     confidence: r.confidence,
     upliftEvidence: r.upliftEvidence,
+    explanation: r.explanation,
   }));
 
   const priced = items.filter((i) => i.investment !== null);

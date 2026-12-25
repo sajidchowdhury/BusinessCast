@@ -1,5 +1,37 @@
 # PROGRESS
 
+- Phase 7 (festival roadmap) code complete — ALL 7 PHASES DONE: the Festival
+  Planner screen plus the honest-accuracy report behind it. New pure module
+  src/lib/forecast/backtest.ts runs leave-one-festival-out across every past
+  window of the target kind: each window is predicted from months strictly
+  before it (histories truncated; pooled festival ratios REBUILT per cutoff so
+  a window never borrows a later one), by three models — engine v2, seasonal
+  naive (the previous occurrence's window actual), 3-month moving average ×
+  window months — scored with MAE / WAPE / MAPE, every percentage floored at
+  max(actual, 1); censored months count at their imputed demand and a window
+  only scores when every month it touches has a value. The report names every
+  product where last-year-copy beats the engine on MAE and the Planner says so
+  in plain words (the honest-verdict test asserts the exact case). The Planner
+  page joins the Phase 6 payload (buildPlannerPayload, now carrying the
+  engine's explanation lines) with the ABC rank from total units sold
+  (A = top 80%, same rule as Products; rows pre-sorted ABC-A first, biggest
+  order first), per-product censor-share and reconciliation-flag chips, and
+  pure plannerRisk(): stockout risk when cover < P50, "Short of P90" between
+  P50 and P90, leftover risk once cover reaches P90 (P50 = 0 rows stay calm).
+  The buy-sheet table has search, sorting and the Why? expansion; Export
+  writes the sheet with the bundled SheetJS — src/lib/export/buy-sheet.ts is
+  one pure AOA builder consumed by both the screen and the .xlsx, and its
+  TOTAL row equals payload.totals (asserted by test, so screen and export
+  cannot drift). The stock as-of date shows on the sheet and in the export;
+  Current-stock quick entry moved from Settings into the Planner (Settings
+  keeps a pointer card). 194 tests green (18 new: 9 backtest — metrics with
+  the floor, flat-history three-way tie, naive-beats-engine verdict, pooled
+  evidence for a young product with 2 contributors, leave-one-window-out
+  isolation, incomplete-window exclusion — 3 export, and 6 planner: 5 risk-chip
+  boundary cases plus the explanation carry), typecheck + build clean. No
+  migration: everything is read-time. Owner to do: open Planner, pick
+  Eid-ul-Fitr 2027, read the buy sheet, export it, and read the backtest
+  verdict.
 - Phase 6 (festival roadmap) code complete: sea/air order decision &
   China-shutdown-aware timeline. src/lib/timeline.ts is now a dual-mode
   buildTimeline(): a sea chain and an air chain per festival, both working

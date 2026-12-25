@@ -1,6 +1,6 @@
 # BusinessCast — Festival-Wise Forecasting Roadmap
 
-Version: 1.0 · Date: 2026-12-26 · Status: IN PROGRESS — Phases 1–6 code complete (migrations 0006–0009 to run in Supabase; Phases 4–5 need no migration)
+Version: 1.0 · Date: 2026-12-26 · Status: CODE COMPLETE — all 7 phases done (migrations 0006–0009 to run in Supabase; Phases 4–5 and 7 need no migration)
 Companion docs: `docs/SPEC.md` (architecture) · `docs/FORECAST_AUDIT.md` (audit evidence for every claim here)
 
 **Agreed direction (owner decision, supersedes the audit's year-round plan):**
@@ -27,7 +27,7 @@ a phase before its dependencies are done.
 | 4 | Stockout detection & demand imputation | 1 | CODE COMPLETE — no migration needed (imputed demand is computed at read time) |
 | 5 | Festival forecast engine v2 (season × festival separation, ranges) | 1, 3, 4 | CODE COMPLETE — no migration needed (season index and ranges are computed at read time) |
 | 6 | Sea/air order decision, China-shutdown-aware timeline | 2, 3, 5 | CODE COMPLETE — run migration 0009 in Supabase (idempotent guard; the sea/air columns were added by 0008) |
-| 7 | Festival Planner screen + backtest & confidence report | 5, 6 | NOT STARTED |
+| 7 | Festival Planner screen + backtest & confidence report | 5, 6 | CODE COMPLETE — no migration needed (Planner reads everything at read time) |
 
 Phases 1, 2 and 3 are independent and can run in parallel. Phase 4 needs 1.
 Phases 5–7 are strictly sequential.
@@ -492,24 +492,24 @@ from your own lead-time settings.
 behind it.
 
 Tasks:
-- [ ] `src/app/(app)/planner`: festival selector (from the calendar) →
+- [x] `src/app/(app)/planner`: festival selector (from the calendar) →
       per-item table: P50 / P90, current stock, in-transit, recommended order,
       zero-stockout order, order-by sea / air, risk badges (stockout risk,
       leftover risk), confidence, "Why?" row expansion; search/sort; ABC-A
       items first; censor-share and data-quality badges inline.
-- [ ] Current-stock quick entry lives here (Phase 1's temporary Settings home
+- [x] Current-stock quick entry lives here (Phase 1's temporary Settings home
       moves in) with the as-of date shown on the sheet.
-- [ ] Export: the buy sheet as .xlsx via the already-bundled SheetJS
+- [x] Export: the buy sheet as .xlsx via the already-bundled SheetJS
       (no new dependency) — same numbers as the screen, totals row included.
-- [ ] Backtest report (audit D-6 adapted to festivals): leave-one-festival-out
+- [x] Backtest report (audit D-6 adapted to festivals): leave-one-festival-out
       across past windows; models: engine v2, seasonal naive (same festival
       window last year), 3-month moving average; metrics MAE / WAPE / MAPE
       with a `max(actual, 1)` floor; per-product skill; products where the
       naive baseline wins are listed and the UI says so.
-- [ ] Confidence & limitations panel: data coverage (months, censored share),
+- [x] Confidence & limitations panel: data coverage (months, censored share),
       windows scored, pooled usage, and the standing statement that each
       festival has been seen ≤ 2 times.
-- [ ] Tests: export totals match screen numbers; backtest metrics unit tests;
+- [x] Tests: export totals match screen numbers; backtest metrics unit tests;
       baseline-beats-model case renders the honest verdict.
 
 **Files:** new `(app)/planner/page.tsx` + components; new

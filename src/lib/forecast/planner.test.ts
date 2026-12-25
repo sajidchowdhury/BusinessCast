@@ -1,5 +1,9 @@
 import { describe, expect, it } from "vitest";
-import { buildPlannerPayload, type PlannerInput } from "./planner";
+import {
+  buildPlannerPayload,
+  plannerRisk,
+  type PlannerInput,
+} from "./planner";
 import type { ForecastResult } from "./engine";
 import type { PurchaseOrderLite } from "./in-transit";
 import { buildTimeline, type TimelinePlan } from "../timeline";
@@ -189,5 +193,94 @@ describe("buildPlannerPayload", () => {
     expect(payload.items).toHaveLength(1);
     expect(payload.items[0].arrivingStock).toBe(80);
     expect(payload.items[0].undatedUnits).toBe(0);
+  });
+
+  it("carries the engine's explanation lines for the Why? expansion", () => {
+    const payload = buildPlannerPayload(
+      input({
+        results: [result({ explanation: ["Base demand 100 units/month."] })],
+      }),
+    );
+    expect(payload.items[0].explanation).toEqual(["Base demand 100 units/month."]);
+  });
+});
+
+describe("plannerRisk", () => {
+  const item = buildPlannerPayload(input({})).items[0];
+
+  it("flags stockout risk when the shelf cannot cover P50", () => {
+    const risk = plannerRisk({
+      ...item,
+      p50: 500,
+      p90: 650,
+      currentStock: 120,
+      arrivingStock: 80, // cover 200 < P50
+    });
+    expect(risk.stockoutRisk).toBe("high");
+    expect(risk.leftoverRisk).toBe(false);
+    expect(risk.label).toBe("Stockout risk");
+  });
+
+  it("flags short-of-P90 when the shelf covers the median but not the range", () => {
+    const risk = plannerRisk({
+      ...item,
+      p50: 500,
+      p90: 650,
+      currentStock: 400,
+      arrivingStock: 200, // cover 600: P50 ≤ cover < P90
+    });
+    expect(risk.stockoutRisk).toBe("medium");
+    expect(risk.label).toBe("Short of P90");
+  });
+
+  it("flags leftover risk once the shelf covers P90", () => {
+    const risk = plannerRisk({
+      ...item,
+      p50: 500,
+      p90: 650,
+      currentStock: 700,
+      arrivingStock: 0,
+    });
+    expect(risk.stockoutRisk).toBeNull();
+    expect(risk.leftoverRisk).toBe(true);
+    expect(risk.label).toBe("Leftover risk");
+  });
+
+  it("shows the mild in-range chip between P50 and P90, and leftover at the line", () => {
+    const justUnder = plannerRisk({
+      ...item,
+      p50: 500,
+      p90: 650,
+      currentStock: 600,
+      arrivingStock: 49, // cover 649: P50 ≤ cover < P90
+    });
+    expect(justUnder.stockoutRisk).toBe("medium");
+    expect(justUnder.leftoverRisk).toBe(false);
+    expect(justUnder.label).toBe("Short of P90");
+
+    // Cover that reaches P90 means further ordering strands units.
+    const atP90 = plannerRisk({
+      ...item,
+      p50: 500,
+      p90: 650,
+      currentStock: 600,
+      arrivingStock: 50, // cover 650 = P90
+    });
+    expect(atP90.stockoutRisk).toBeNull();
+    expect(atP90.leftoverRisk).toBe(true);
+    expect(atP90.label).toBe("Leftover risk");
+  });
+
+  it("stays calm for products with no forecast at all", () => {
+    const risk = plannerRisk({
+      ...item,
+      p50: 0,
+      p90: 0,
+      currentStock: 120,
+      arrivingStock: 80,
+    });
+    expect(risk.stockoutRisk).toBeNull();
+    expect(risk.leftoverRisk).toBe(false);
+    expect(risk.label).toBe("OK");
   });
 });
