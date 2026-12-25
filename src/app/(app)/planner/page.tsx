@@ -1,89 +1,19 @@
 import Link from "next/link";
 import type { ReactNode } from "react";
 import { createClient } from "@/lib/supabase/server";
-import { fetchAllRows } from "@/lib/supabase/fetch-all";
-import { settingsFromRow } from "@/lib/settings";
-import {
-  DEFAULT_CALENDAR_EVENTS,
-  loadCalendarEvents,
-  loadDemandFestivals,
-  nextFestival,
-  nextFestivalOfKind,
-  shutdownWindows,
-  type Festival,
-  type FestivalKind,
-} from "@/lib/festivals";
-import {
-  buildPooledFestivalRatios,
-  computeForecast,
-  type ForecastResult,
-  type SalesPoint,
-} from "@/lib/forecast/engine";
-import {
-  arrivingBefore,
-  type PurchaseOrderLite,
-} from "@/lib/forecast/in-transit";
-import {
-  buildPooledMonthRatios,
-  classifyMonths,
-} from "@/lib/forecast/imputation";
-import {
-  buildPlannerPayload,
-  plannerRisk,
-  type PlannerRow,
-} from "@/lib/forecast/planner";
-import { buildTimeline, type ModeChain, type ShutdownWindow } from "@/lib/timeline";
+import { loadPlannerPage } from "@/lib/forecast/planner-page-data";
+import type { PlannerRow } from "@/lib/forecast/planner";
+import type { ModeChain } from "@/lib/timeline";
 import {
   MODEL_LABELS,
-  runBacktest,
   type BacktestModel,
   type BacktestReport,
 } from "@/lib/forecast/backtest";
-import { todayISO } from "@/lib/dates";
 import PlannerTable from "@/components/planner/planner-table";
 import CurrentStockCard from "@/components/planner/current-stock-card";
 import AnimatedNumber from "@/components/dashboard/animated-number";
 
 export const dynamic = "force-dynamic";
-
-interface ProductRow {
-  id: string;
-  name: string;
-  code: string | null;
-  category: string | null;
-  cp: string | number | null;
-}
-
-interface SalesRow {
-  product_id: string;
-  month: string;
-  qty: number | string;
-  stockout: boolean | null;
-  stock_on_hand: number | string | null;
-  opening_stock: number | string | null;
-  stock_received: number | string | null;
-  closing_stock: number | string | null;
-  data_quality: string | null;
-}
-
-interface OrderRow {
-  product_id: string;
-  kind: string;
-  month: string;
-  qty: number | string;
-}
-
-interface PurchaseOrderRow {
-  product_id: string;
-  ref: string | null;
-  qty: number | string;
-  mode: string | null;
-  order_date: string | null;
-  ship_date: string | null;
-  eta_date: string | null;
-  received_date: string | null;
-  status: string;
-}
 
 function SetupNotice({ title, children }: { title: string; children: ReactNode }) {
   return (
@@ -263,122 +193,19 @@ export default async function PlannerPage({
 }) {
   const { festival: festivalParam } = await searchParams;
   const supabase = await createClient();
+  const outcome = await loadPlannerPage(supabase, { festivalParam });
 
-  const { data: settingsRow, error: settingsError } = await supabase
-    .from("business_settings")
-    .select("*")
-    .maybeSingle();
-
-  if (settingsError) {
-    const missing = /relation .* does not exist|42P01|42703/i.test(settingsError.message);
+  if (outcome.status === "settings-error") {
     return (
-      <SetupNotice title={missing ? "One more setup step" : "Could not load settings"}>
-        {missing
-          ? "The settings table is not in your database yet. Run supabase/migrations/0005_settings.sql in the Supabase SQL Editor, then refresh this page."
-          : settingsError.message}
+      <SetupNotice title={outcome.missing ? "One more setup step" : "Could not load settings"}>
+        {outcome.message}
       </SetupNotice>
     );
   }
-
-  const settings = settingsFromRow(settingsRow);
-  const today = todayISO();
-
-  const calendar = await loadCalendarEvents(supabase);
-  const events = calendar.events.length > 0 ? calendar.events : DEFAULT_CALENDAR_EVENTS;
-  const allFestivals: Festival[] = await loadDemandFestivals(supabase, settings);
-  const shutdowns: ShutdownWindow[] = shutdownWindows(events).map((e) => ({
-    name: e.name,
-    startDate: e.startDate,
-    endDate: e.endDate,
-  }));
-
-  const requested = festivalParam
-    ? nextFestivalOfKind(festivalParam as FestivalKind, today, allFestivals)
-    : undefined;
-  const target = requested ?? nextFestival(today, allFestivals) ?? null;
-
-  const selectorKinds: Array<{ kind: FestivalKind; name: string; date: string }> = (
-    ["eid_fitr", "eid_azha", "durga_puja"] as FestivalKind[]
-  ).map((kind) => {
-    const festival = nextFestivalOfKind(kind, today, allFestivals);
-    return { kind, name: festival?.name ?? kind, date: festival?.date ?? "—" };
-  });
-
-  let products: ProductRow[] = [];
-  let salesRows: SalesRow[] = [];
-  let orderRows: OrderRow[] = [];
-  try {
-    [products, salesRows, orderRows] = await Promise.all([
-      fetchAllRows<ProductRow>(supabase, "products", "id,name,code,category,cp"),
-      fetchAllRows<SalesRow>(
-        supabase,
-        "sales_rows",
-        "product_id,month,qty,stockout,stock_on_hand,opening_stock,stock_received,closing_stock,data_quality",
-      ),
-      fetchAllRows<OrderRow>(supabase, "order_rows", "product_id,kind,month,qty"),
-    ]);
-  } catch (err) {
-    const message = err instanceof Error ? err.message : "Could not load your data.";
-    return (
-      <SetupNotice title="Import data is not ready">
-        {/opening_stock|closing_stock|other_adjustments|data_quality/i.test(message)
-          ? "The stock-movement columns are missing. Run supabase/migrations/0006_stock_movements.sql in the Supabase SQL Editor, then refresh this page."
-          : /stock_on_hand|stockout|42703/i.test(message)
-            ? "The stockout columns are missing. Run supabase/migrations/0004_stockouts.sql in the Supabase SQL Editor, then refresh this page."
-            : /relation .* does not exist|42P01/i.test(message)
-              ? "The import tables are not in your database yet. Run migrations 0002-0004 in the Supabase SQL Editor, then refresh this page."
-              : message}
-      </SetupNotice>
-    );
+  if (outcome.status === "data-error") {
+    return <SetupNotice title="Import data is not ready">{outcome.message}</SetupNotice>;
   }
-
-  // Current stock snapshots + the as-of date shown on the sheet.
-  const snapshotQty = new Map<string, number>();
-  let stockAsOf: string | null = null;
-  try {
-    const snapshotRows = await fetchAllRows<{
-      product_id: string;
-      qty: number | string;
-      as_of_date: string;
-    }>(supabase, "stock_snapshots", "product_id,qty,as_of_date");
-    for (const row of snapshotRows) {
-      snapshotQty.set(row.product_id, Number(row.qty) || 0);
-      if (row.as_of_date && (!stockAsOf || row.as_of_date > stockAsOf)) {
-        stockAsOf = String(row.as_of_date).slice(0, 10);
-      }
-    }
-  } catch {
-    // 0006 not applied yet — the order_rows fallback still works.
-  }
-
-  const purchaseOrders: PurchaseOrderLite[] = [];
-  try {
-    const poRows = await fetchAllRows<PurchaseOrderRow>(
-      supabase,
-      "purchase_orders",
-      "product_id,ref,qty,mode,order_date,ship_date,eta_date,received_date,status",
-    );
-    for (const row of poRows) {
-      purchaseOrders.push({
-        productId: row.product_id,
-        ref: row.ref,
-        qty: Number(row.qty) || 0,
-        mode: row.mode === "sea" || row.mode === "air" ? row.mode : null,
-        orderDate: row.order_date,
-        shipDate: row.ship_date,
-        etaDate: row.eta_date,
-        receivedDate: row.received_date,
-        status:
-          row.status === "shipped" || row.status === "received" || row.status === "cancelled"
-            ? row.status
-            : "ordered",
-      });
-    }
-  } catch {
-    // 0008 not applied yet — the will_receive fallback still works.
-  }
-
-  if (!target) {
+  if (outcome.status === "no-target") {
     return (
       <section className="rounded-2xl border border-slate-200 bg-white p-6">
         <h1 className="text-lg font-bold">No upcoming festival</h1>
@@ -390,190 +217,24 @@ export default async function PlannerPage({
     );
   }
 
-  const salesByProduct = new Map<string, SalesRow[]>();
-  for (const row of salesRows) {
-    const list = salesByProduct.get(row.product_id) ?? [];
-    list.push(row);
-    salesByProduct.set(row.product_id, list);
-  }
-  const ordersByProduct = new Map<string, OrderRow[]>();
-  for (const row of orderRows) {
-    const list = ordersByProduct.get(row.product_id) ?? [];
-    list.push(row);
-    ordersByProduct.set(row.product_id, list);
-  }
-  const totalUnits = new Map<string, number>();
-  for (const row of salesRows) {
-    totalUnits.set(row.product_id, (totalUnits.get(row.product_id) ?? 0) + (Number(row.qty) || 0));
-  }
-  const grandTotal = [...totalUnits.values()].reduce((t, v) => t + v, 0);
-
-  const currentMonth = today.slice(0, 7);
-  const targetMonth = target.date.slice(0, 7);
-
-  const poArriving = arrivingBefore(purchaseOrders, target.date);
-  const poByProduct = new Set(purchaseOrders.map((po) => po.productId));
-
-  const histories = new Map<string, SalesPoint[]>();
-  for (const product of products) {
-    histories.set(
-      product.id,
-      (salesByProduct.get(product.id) ?? [])
-        .map((row) => ({
-          month: String(row.month).slice(0, 7),
-          qty: Number(row.qty) || 0,
-          stockout: Boolean(row.stockout),
-          stockOnHand:
-            row.stock_on_hand === null || row.stock_on_hand === undefined
-              ? null
-              : Number(row.stock_on_hand),
-          openingStock:
-            row.opening_stock === null || row.opening_stock === undefined
-              ? null
-              : Number(row.opening_stock),
-          stockReceived:
-            row.stock_received === null || row.stock_received === undefined
-              ? null
-              : Number(row.stock_received),
-          closingStock:
-            row.closing_stock === null || row.closing_stock === undefined
-              ? null
-              : Number(row.closing_stock),
-          dataQuality: (row.data_quality as SalesPoint["dataQuality"]) ?? null,
-        }))
-        .sort((a, b) => a.month.localeCompare(b.month)),
-    );
-  }
-  const pooledMonthRatios = buildPooledMonthRatios([...histories.values()]);
-  const pooledFestivalRatios = buildPooledFestivalRatios(
-    [...histories.values()],
-    allFestivals,
-    settings.festivalWindowDays,
-  );
-
-  const results: ForecastResult[] = products.map((product) => {
-    const history = histories.get(product.id) ?? [];
-
-    const orders = ordersByProduct.get(product.id) ?? [];
-    const actualRows = orders
-      .filter((o) => o.kind === "actual")
-      .sort((a, b) => String(a.month).localeCompare(String(b.month)));
-    const latestActual = actualRows[actualRows.length - 1];
-    const snapshot = snapshotQty.get(product.id);
-    const currentStock =
-      snapshot !== undefined
-        ? snapshot
-        : latestActual
-          ? Number(latestActual.qty) || 0
-          : 0;
-
-    const hasPurchaseOrders = poByProduct.has(product.id);
-    const arrivingStock = hasPurchaseOrders
-      ? poArriving.get(product.id) ?? 0
-      : orders
-          .filter((o) => {
-            const month = String(o.month).slice(0, 7);
-            return (
-              o.kind === "will_receive" &&
-              month >= currentMonth &&
-              month <= targetMonth
-            );
-          })
-          .reduce((total, o) => total + (Number(o.qty) || 0), 0);
-
-    return computeForecast({
-      productId: product.id,
-      productName: product.name,
-      productCode: product.code,
-      history,
-      festivals: allFestivals,
-      target,
-      settings: {
-        safetyStockDays: settings.safetyStockDays,
-        festivalWindowDays: settings.festivalWindowDays,
-        growthPercent: settings.growthPercent,
-      },
-      currentStock,
-      arrivingStock,
-      costPrice: product.cp === null ? null : Number(product.cp),
-      pooledMonthRatios,
-      pooledFestivalRatios,
-    });
-  });
-
-  const timeline = buildTimeline(target.date, today, settings, shutdowns);
-  const payload = buildPlannerPayload({
-    festival: target,
-    today,
-    results,
-    purchaseOrders,
+  const {
+    target,
+    selectorKinds,
+    calendarMissing,
+    settings,
+    stockAsOf,
     timeline,
-  });
-
-  // ABC rank by total units sold (same rule as the Products screen), then
-  // ABC-A first, biggest recommended order first — the shop-floor order.
-  const abcOf = new Map<string, "A" | "B" | "C">();
-  if (grandTotal > 0) {
-    const ranked = [...totalUnits.entries()].sort((a, b) => b[1] - a[1]);
-    let cumulative = 0;
-    for (const [id, units] of ranked) {
-      cumulative += (units / grandTotal) * 100;
-      abcOf.set(id, cumulative <= 80 ? "A" : cumulative <= 95 ? "B" : "C");
-    }
-  }
-
-  let allMonths = 0;
-  let allCensored = 0;
-  const rows: PlannerRow[] = payload.items.map((item) => {
-    const history = histories.get(item.productId) ?? [];
-    const classified = classifyMonths(history);
-    const censored = classified.filter((r) => r.monthClass === "censored").length;
-    const likelyPartial = classified.filter((r) => r.monthClass === "likely-partial").length;
-    const qualityFlags = history.filter((p) => p.dataQuality === "discrepancy").length;
-    allMonths += classified.length;
-    allCensored += censored;
-    return {
-      ...item,
-      abc: abcOf.get(item.productId) ?? "C",
-      monthsObserved: classified.length,
-      censoredMonths: censored,
-      likelyPartialMonths: likelyPartial,
-      qualityFlags,
-      censoredShare:
-        classified.length > 0 ? Math.round((censored / classified.length) * 100) : 0,
-      risk: plannerRisk(item),
-    };
-  });
-  rows.sort(
-    (a, b) =>
-      ({ A: 0, B: 1, C: 2 })[a.abc] - ({ A: 0, B: 1, C: 2 })[b.abc] ||
-      b.recommendedOrder - a.recommendedOrder,
-  );
-  const overallCensoredShare =
-    allMonths > 0 ? Math.round((allCensored / allMonths) * 100) : 0;
-
-  // The honest-accuracy report behind the sheet (leave-one-festival-out).
-  const backtest = runBacktest({
-    products: products.map((p) => ({
-      productId: p.id,
-      productName: p.name,
-      productCode: p.code,
-      history: histories.get(p.id) ?? [],
-    })),
-    festivals: allFestivals,
-    targetKind: target.kind,
-    windowDays: settings.festivalWindowDays,
-    settings: {
-      festivalWindowDays: settings.festivalWindowDays,
-      growthPercent: settings.growthPercent,
-    },
-    cutoffDate: today,
-    pooledMonthRatios,
-  });
-
-  const livePooled = payload.items.filter((i) => i.upliftEvidence === "pooled").length;
-  const active = rows.filter((r) => r.p50 > 0);
-  const abcA = rows.filter((r) => r.abc === "A").length;
+    payload,
+    rows,
+    backtest,
+    allMonths,
+    allCensored,
+    overallCensoredShare,
+    livePooled,
+    activeCount,
+    abcACount,
+    productCount,
+  } = outcome.data;
 
   return (
     <div className="space-y-6">
@@ -595,7 +256,7 @@ export default async function PlannerPage({
         </Link>
       </header>
 
-      {calendar.missing && (
+      {calendarMissing && (
         <p className="rounded-lg bg-amber-50 p-3 text-xs text-amber-800">
           The calendar table is not in your database yet, so the built-in dates are
           shown. Run supabase/migrations/0007_calendar_events.sql to edit them.
@@ -673,7 +334,7 @@ export default async function PlannerPage({
         <div className="flex flex-wrap items-center justify-between gap-2">
           <h2 className="text-base font-semibold">Buy sheet — {target.name}</h2>
           <p className="text-xs text-slate-500">
-            {rows.length} products · {abcA} ABC-A · {active.length} with forecast ·
+            {rows.length} products · {abcACount} ABC-A · {activeCount} with forecast ·
             stock counted {stockAsOf ?? "not yet"} · window {settings.festivalWindowDays} days
           </p>
         </div>
@@ -724,7 +385,7 @@ export default async function PlannerPage({
           </li>
           <li>
             Backtest: {backtest.windowsScored} past window(s) scored across{" "}
-            {backtest.productsScored} of {products.length} products. Pooled
+            {backtest.productsScored} of {productCount} products. Pooled
             festival evidence was used in {backtest.pooledWindows} scored
             prediction(s) and {livePooled} live one(s).
           </li>
