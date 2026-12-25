@@ -1,5 +1,36 @@
 # PROGRESS
 
+- Phase 8 (festival roadmap) code complete: data-layer integration
+  verification — the first tests for the wiring under the screens. All seven
+  phases tested their pure modules, but the Planner screen carried ~310 lines
+  of untestable data assembly inside the RSC, and the pagination loop every
+  screen depends on had no test. Three additions. (1) A test-only stub
+  Supabase client (src/lib/supabase/stub-client.ts): the exact PostgREST
+  slice the read paths call — head-count, ordered+paged selects, plain
+  selects, maybeSingle — over in-memory tables, with per-table error
+  injection that distinguishes a missing table (42P01) from a missing column
+  (42703) and a query log the tests assert on. (2) The Planner loader moved
+  verbatim out of the page into src/lib/forecast/planner-page-data.ts:
+  loadPlannerPage(client, { festivalParam, today }) returns a discriminated
+  outcome (settings-error / data-error / no-target / ready) and the page is
+  now a thin renderer — moved, not rewritten, zero behaviour change.
+  (3) Tests: fetchAllRows' 1,000-row page loop (1,250 rows → exactly two
+  pages at the right ranges, empty table issues no data query, null-count
+  guard, both error paths), settingsFromRow's full mapping including the
+  documented null-numeric edge, and 14 loader integration tests that build
+  the §6 definition-of-done flow from DB-shaped rows: the Eid-ul-Fitr 2027
+  worked example end-to-end (sea order-by 2026-12-14 unshifted; air
+  2026-12-13 pulled 29 days by the CNY closure, warning carried into the
+  payload notices), snapshot → order-actual → zero stock fallbacks, PO
+  in-transit with ETA filtering plus the will_receive fallback, ABC ranking
+  by the exact 80/95% rule, censor counting, missing 0006/0007/0008
+  fallbacks (the built-in calendar still shifts air 29 days), every setup
+  hint (0005/0006/0004/0002–0004), unknown errors verbatim, the eid_azha
+  selector with the sea chain clipping the CNY tail (shift 3, air
+  unshifted), no-target past the last festival, and an empty product list.
+  221 tests green (was 194), typecheck + build clean, production boot
+  smoke-tested. No migration, no engine change, no new dependency. Owner to
+  do: nothing — this phase only makes the existing screens provably wired.
 - Phase 7 (festival roadmap) code complete — ALL 7 PHASES DONE: the Festival
   Planner screen plus the honest-accuracy report behind it. New pure module
   src/lib/forecast/backtest.ts runs leave-one-festival-out across every past
