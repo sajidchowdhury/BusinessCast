@@ -1,5 +1,86 @@
 # PROGRESS
 
+## Status snapshot — 2026-12-25 (verified against the repo today)
+
+**Where we are: the software is done; the data is not.** All 8 phases of the
+festival roadmap (`docs/FORECAST_ROADMAP.md`) are code complete. Verified
+today in this working copy: **221 tests green** (8 real-file sanity tests
+skipped — they need the real files in `data/`), `tsc --noEmit` clean, all
+migrations 0001–0009 present in `supabase/migrations/`.
+
+### Completion board
+
+| Track | Status | What remains |
+|---|---|---|
+| Code (roadmap phases 1–8) | **8 / 8 complete** | nothing queued |
+| Test & type health | **221 green, typecheck clean** (re-verified 2026-12-25) | keep green on every change |
+| Schema in Supabase | migrations 0001–0009 written; 0006–0009 **must be run in the Supabase SQL editor** — the repo cannot see whether you already did | run any of 0006/0007/0008/0009 not yet applied (all idempotent) |
+| Real data loaded | **sales + China order list only** (see reliability below); stock columns, POs, current stock, lead times have no real data yet | owner checklist §8 of the roadmap |
+| Outputs usable today | Planner, buy sheet, export, timeline all run — but on sales-only evidence: wide P50–P90 ranges, pooled badges, calendar defaults | feed the inputs below |
+
+**Time-critical note:** Eid-ul-Fitr 2027's order-by dates (sea 2026-12-14,
+air 2026-12-13) are **already in the past** — the timeline page will show
+them Late. The first festival with an actionable window is **Eid-ul-Azha
+2027: sea order-by ≈ 17 Feb 2027, air later** — eight weeks out. Current
+stock + sea/air lead times should be in Settings before then.
+
+### How reliable is the data, honestly
+
+Graded from the two real files (totalsalemonthwise.xls, Updated Yearly Order
+List — with CP.xlsx) and the schema. Percentages computed from the real
+sales file; totals cross-checked against the parser's own numbers
+(1,359,613 units).
+
+| Input | State | Reliability | Effect on forecasts |
+|---|---|---|---|
+| Monthly sales (24 months, 2025-01…2026-12, 496 products, 1,359,613 units) | **loaded / verified** | **Good for the top, thin beyond**: 478 products sell at all; median product sells in only ~7 of 24 months; just 134 (28%) have ≥ 12 active months, 42 (9%) ≥ 18. 68% of product-month cells are zero. | Base demand is solid for ABC-A (77 items ≈ 80% of units; top-20 ≈ 56%); long-tail products lean on pooled evidence and stay Low/Medium confidence by design. |
+| Stock per month (opening / received / closing) | **schema ready, zero real rows** | Missing | Stockout censoring currently catches only explicit flags and zero months; imputation runs but has little to key on. |
+| Current stock "now" (stock_snapshots) | **schema ready, not entered** | Missing | Order quantities fall back to the legacy snapshot or zero — every recommendation degrades until this is filled. **Cheapest big win.** |
+| Purchase orders (dates, mode, ETA, received) | **schema ready, table empty**; the China list's "Actual" column is 0 across all 108 products | Missing | In-transit is empty and lead-time learning never starts — order-by dates use Settings guesses (sea 35 / air 7). |
+| Festival calendar BD + CN | **seeded 2025–2028** with real announced dates where they exist | Good; 2027–2028 Islamic and China dates are `expected` estimates | Order-by dates shift automatically when you correct a date after moon sighting. |
+| Sea/air/customs lead times | **defaults only** (sea 35 / air 7 / customs 7) | Unverified guesses | The Eid-2027 deadlines are only as good as these numbers. |
+
+**Bottom line:** today's output is a *directionally right, honestly wide*
+plan for the ~77 A-items and a pooled guess for the rest. The engine never
+hides this (P50/P90, pooled badges, confidence caps, backtest verdict that
+names where last-year-copy wins) — but the ranges stay wide until the four
+missing inputs above exist.
+
+### Highest-value data to add next (ranked by accuracy gained per hour spent)
+
+1. **Current stock now** — Planner quick-entry, one pass over the warehouse,
+   with the as-of date. Fixes every order quantity immediately.
+2. **Closing stock per month, A-items only, going forward** + tick known
+   past stockout months (the Stockouts sheet). Closing = 0 is what turns
+   censoring detection on; 77 products is a realistic monthly habit.
+3. **Start recording real POs** (order date, qty, sea/air, ETA) — five
+   orders unlock in-transit; received dates unlock lead-time learning.
+4. **Confirm real lead times** in Settings (sea / air / customs) — one
+   conversation with your forwarder.
+5. **Any pre-2025 sales history** — each extra year adds one festival
+   window per kind; today every uplift factor rests on 1–2 observations.
+   This is the single biggest statistical lever.
+6. Confirm 2027 dates after moon sighting / the China State Council
+   announcement (Calendar screen, two minutes each).
+7. Optional: product categories — lets sparse products borrow category
+   evidence (backlog item, not built).
+
+### Excel import — keep it or simplify it? (proposal, decision pending)
+
+Recommendation: **simplify the input burden, keep the safety rails.** The
+template's Sales sheet asks 10 columns per product-month (~59,000 cells a
+year at current catalogue size) — unrealistic as a monthly habit. Proposed
+lite path: Code, Month, Units Sold, **Closing Stock (optional)** and the
+stockout tick — 5 columns; opening/received/adjustments stay supported but
+optional, and stock columns are only expected for A-items. The wizard's
+preview, per-row reasons, duplicate handling, idempotent re-import and
+history/undo all stay — they are the quality guards. No schema change
+needed. Not built yet — say the word.
+
+---
+
+## Work log (oldest at the bottom)
+
 - Phase 8 (festival roadmap) code complete: data-layer integration
   verification — the first tests for the wiring under the screens. All seven
   phases tested their pure modules, but the Planner screen carried ~310 lines
