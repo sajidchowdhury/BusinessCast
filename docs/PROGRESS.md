@@ -1,5 +1,37 @@
 # PROGRESS
 
+- Phase 6 (festival roadmap) code complete: sea/air order decision &
+  China-shutdown-aware timeline. src/lib/timeline.ts is now a dual-mode
+  buildTimeline(): a sea chain and an air chain per festival, both working
+  backwards from need_by (festival − stock_ready_days) through customs and
+  the mode's shipping days, and both fed the China shutdown calendar
+  (shutdownWindows from calendar_events). A closure that overlaps a chain's
+  PRODUCTION window pulls that chain's order-by earlier by every closure
+  day inside [order_by, need_by] (one literal §4 step 6 shift) and raises a
+  named warning; a closure that only overlaps shipping/customs does not
+  shift — the Eid-ul-Fitr 2027 sea chain finishes production Jan 13, before
+  the CNY closure starts, so sea stays Dec 14 while air is pulled from
+  Jan 11 to Dec 13 (29 days) with the collision warning. The timeline page
+  shows up to 6 upcoming festivals, each with both order-by dates, an
+  On time / Urgent / Late badge per mode, an "N days earlier — factory
+  closure" chip, the full warning sentence, and expandable step chains per
+  mode; the "closures not applied yet" footnote is gone. New pure
+  src/lib/forecast/planner.ts joins Phase 5 orders + Phase 2 in-transit +
+  Phase 6 order-by dates into one PlannerPayload for the Phase 7 screen:
+  per item P50/P90, current + arriving + undated PO units, recommended
+  order (engine) and zero-stockout order max(0, P90 + safety − current −
+  arriving, ceiled like the engine), totals, and notices that carry the
+  collision warnings and the undated-PO callout; POs remain never-demand.
+  Settings screen drops the legacy single shipping-days field (the DB
+  column stays, marked LEGACY in migration 0009) and shows sea/air with
+  plain-English hints. Migration 0009_settings_lead_times.sql: idempotent
+  guard re-adding sea_shipping_days/air_shipping_days (0008 added them as
+  the PO-report baseline) plus column comments; no table changes, no RLS
+  changes beyond the re-stated grants. 176 tests green (18 new: 11 timeline
+  — dual chain math, CNY 2027 §4 reproduction, Azha sea-clip case, distinct
+  -day counting across overlapping closures, shipping-only closure ignored —
+  and 7 planner), typecheck + build clean. Owner to do: run 0009 in
+  Supabase, set real sea/air days in Settings.
 - Phase 5 (festival roadmap) code complete: festival forecast engine v2 —
   season × festival separation with honest ranges. New pure module
   src/lib/forecast/season.ts: a month-of-year season index learned from clean

@@ -1,6 +1,6 @@
 # BusinessCast — Festival-Wise Forecasting Roadmap
 
-Version: 1.0 · Date: 2026-12-26 · Status: IN PROGRESS — Phases 1–5 code complete (migrations 0006–0008 to run in Supabase; Phases 4–5 need no migration)
+Version: 1.0 · Date: 2026-12-26 · Status: IN PROGRESS — Phases 1–6 code complete (migrations 0006–0009 to run in Supabase; Phases 4–5 need no migration)
 Companion docs: `docs/SPEC.md` (architecture) · `docs/FORECAST_AUDIT.md` (audit evidence for every claim here)
 
 **Agreed direction (owner decision, supersedes the audit's year-round plan):**
@@ -26,7 +26,7 @@ a phase before its dependencies are done.
 | 3 | Bangladesh + China festival calendar with real dates and durations | — | CODE COMPLETE — run migration 0007 in Supabase; confirm the 'expected' dates after moon sighting / the State Council announcement |
 | 4 | Stockout detection & demand imputation | 1 | CODE COMPLETE — no migration needed (imputed demand is computed at read time) |
 | 5 | Festival forecast engine v2 (season × festival separation, ranges) | 1, 3, 4 | CODE COMPLETE — no migration needed (season index and ranges are computed at read time) |
-| 6 | Sea/air order decision, China-shutdown-aware timeline | 2, 3, 5 | NOT STARTED |
+| 6 | Sea/air order decision, China-shutdown-aware timeline | 2, 3, 5 | CODE COMPLETE — run migration 0009 in Supabase (idempotent guard; the sea/air columns were added by 0008) |
 | 7 | Festival Planner screen + backtest & confidence report | 5, 6 | NOT STARTED |
 
 Phases 1, 2 and 3 are independent and can run in parallel. Phase 4 needs 1.
@@ -437,27 +437,47 @@ the "Why?" names every component).
 
 ### Phase 6 — Sea/air order decision & China-aware timeline (inputs 6, 7)
 
+**Status: CODE COMPLETE** — migration 0009 (idempotent guard: the sea/air
+columns were already added by 0008 as the PO-report baseline; the legacy
+`shipping_days` column is kept, never dropped), dual-mode `buildTimeline()`
+with the China shutdown shift, timeline page with per-festival sea/air
+countdowns and collision warnings, `src/lib/forecast/planner.ts` payload.
+Settings screen now shows only sea/air (the single shipping-days field is
+gone from the UI). 18 new tests (11 timeline, 7 planner); 176 green
+(8 skipped real-file tests unchanged). Acceptance: Eid-ul-Fitr 2027 with the
+0005/0008 defaults shows sea order-by **Dec 14, 2026** (clears the CNY
+closure) and air order-by **Dec 13, 2026** (pulled from Jan 11 across the
+Jan 25 – Feb 22 closure, 29 days) with the collision warning.
+
 **Goal:** the buy sheet says *order by which date, by sea or air*, and refuses
 to pretend Chinese factories work through Chinese New Year.
 
 Tasks:
-- [ ] Migration `0009_settings_lead_times.sql`: `business_settings` gains
-      `sea_shipping_days`, `air_shipping_days` (defaults 35 / 7), keeps
-      `shipping_days` for compatibility until the UI migration is done;
-      Settings screen gets the two fields with plain-English hints.
-- [ ] `src/lib/timeline.ts → buildTimeline()`: dual-mode plan — two chains
-      (sea / air) per festival; removes the "not applied yet" limitation from
-      its header comment by applying shutdown shifts from `calendar_events`
-      (§4 step 6): any Chinese shutdown overlapping [order_by, need_by] shifts
-      the deadline earlier and raises a warning.
-- [ ] Timeline page: per-festival countdown with both order-by dates, status
-      On time / Urgent / Late per mode, collision warnings ("production window
-      overlaps CNY closure — order by Dec 14 instead of Jan 11").
-- [ ] Recommendation timing: `order[i][F]` from Phase 5 + in-transit from
+- [x] Migration `0009_settings_lead_times.sql`: `business_settings` gains
+      `sea_shipping_days`, `air_shipping_days` (defaults 35 / 7) — already
+      added idempotently by 0008, so 0009 is a guard plus column comments
+      and marks `shipping_days` LEGACY (kept, never dropped); Settings
+      screen shows the two fields with plain-English hints and no longer
+      edits the legacy single shipping-days field.
+- [x] `src/lib/timeline.ts → buildTimeline()`: dual-mode plan — two chains
+      (sea / air) per festival; the "not applied yet" limitation is removed
+      by applying shutdown shifts from `calendar_events` (§4 step 6): a
+      closure overlapping a chain's production window pulls that chain's
+      order-by earlier by the closure days inside [order_by, need_by] and
+      raises a warning; a closure that only overlaps shipping/customs does
+      not shift (the sea chain in the §4 example clears CNY by finishing
+      production Jan 13).
+- [x] Timeline page: per-festival countdown (up to 6 upcoming) with both
+      order-by dates, status On time / Urgent / Late per mode, collision
+      warnings ("production window overlaps the Chinese New Year closure —
+      order by Dec 13 instead of Jan 11"), expandable step chains per mode.
+- [x] Recommendation timing: `order[i][F]` from Phase 5 + in-transit from
       Phase 2 + order-by dates combined into one planner payload
-      (`src/lib/forecast/planner.ts`, pure function, unit-tested).
-- [ ] Tests: dual chain math; shutdown shift (CNY 2027 example from §4 must
-      reproduce); planner payload integration with mocked calendar + POs.
+      (`src/lib/forecast/planner.ts`, pure, incl. zero-stockout order
+      max(0, P90 + safety − current − arriving) and undated-PO notices).
+- [x] Tests: dual chain math; shutdown shift (the CNY 2027 example from §4
+      reproduces: sea Dec 14 unshifted, air Jan 11 → Dec 13 by 29 days);
+      planner payload integration with mocked calendar + POs.
 
 **Files:** migration 0009; `timeline.ts`; `settings.ts`; new
 `src/lib/forecast/planner.ts`; timeline and settings pages.
